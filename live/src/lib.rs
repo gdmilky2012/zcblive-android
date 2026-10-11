@@ -161,6 +161,27 @@ unsafe extern "system" fn zcblive_main(_hmod: *mut c_void) -> u32 {
 
 // DLL externs
 
+/// Set after a panic in the bot. Everything is turned off from then on, so a
+/// bug in the mod can never take the whole game down with it (unwinding out
+/// of an `extern "C"` function aborts the process).
+static BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs `f`, catching panics. Returns `default` if the bot is broken.
+fn guard<R>(default: R, f: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::Ordering;
+    if BROKEN.load(Ordering::Relaxed) {
+        return default;
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(_) => {
+            BROKEN.store(true, Ordering::Relaxed);
+            log::error!("ZCB Live was disabled because of a panic (see zcblive_panic.log)");
+            default
+        }
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn zcblive_initialize() {
     // wait for enter key on panics
@@ -183,7 +204,18 @@ unsafe extern "C" fn zcblive_initialize() {
                 .with_max_level(log::LevelFilter::Debug)
                 .with_tag("zcblive"),
         );
-        std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
+        // also write panics to a file, logcat is hard to get at on a phone:
+        // <Geode save dir of the mod>/zcblive_panic.log
+        std::panic::set_hook(Box::new(|info| {
+            use std::io::Write;
+            let msg = format!("panic: {info}\n");
+            log::error!("{msg}");
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(utils::data_dir().with_file_name("zcblive_panic.log"))
+                .and_then(|mut f| f.write_all(msg.as_bytes()));
+        }));
     }
 
     #[cfg(not(feature = "geode"))]
@@ -196,7 +228,7 @@ unsafe extern "C" fn zcblive_initialize() {
     init_gl_hook();
 
     // init bot
-    BOT.init();
+    guard((), || BOT.init());
 }
 
 #[cfg(all(windows, not(feature = "geode")))]
@@ -219,80 +251,82 @@ unsafe fn init_gl_hook() {
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_uninitialize() {
-    log::info!("saving config & env before detach...");
-    BOT.conf.save();
-    BOT.env.save();
+    guard((), || {
+        log::info!("saving config & env before detach...");
+        BOT.conf.save();
+        BOT.env.save();
 
-    #[cfg(all(windows, not(feature = "geode")))]
-    let _ = hooks::disable_hooks().map_err(|e| log::error!("failed to disable hooks: {e}"));
+        #[cfg(all(windows, not(feature = "geode")))]
+        let _ = hooks::disable_hooks().map_err(|e| log::error!("failed to disable hooks: {e}"));
 
-    #[cfg(all(windows, not(feature = "geode")))]
-    if h_wglSwapBuffers
-        .disable()
-        .map_err(|e| log::error!("failed to disable wglSwapBuffers: {e}"))
-        .is_ok()
-        && BOT.conf.show_console
-    {
-        let _ = FreeConsole().map_err(|e| log::error!("FreeConsole failed: {e}"));
-    }
+        #[cfg(all(windows, not(feature = "geode")))]
+        if h_wglSwapBuffers
+            .disable()
+            .map_err(|e| log::error!("failed to disable wglSwapBuffers: {e}"))
+            .is_ok()
+            && BOT.conf.show_console
+        {
+            let _ = FreeConsole().map_err(|e| log::error!("FreeConsole failed: {e}"));
+        }
 
-    BOT = Lazy::new(Box::<Bot>::default);
+        BOT = Lazy::new(Box::<Bot>::default);
+    })
 }
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_action(button: u8, player2: bool, push: bool) {
-    BOT.on_action(Button::from_u8(button), player2, push);
+    guard((), || BOT.on_action(Button::from_u8(button), player2, push));
 }
 
 /// optional implementation
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_reset() {
-    BOT.on_reset();
+    guard((), || BOT.on_reset());
 }
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_set_is_in_level(is_in_level: bool) {
-    BOT.is_in_level = is_in_level;
+    guard((), || BOT.is_in_level = is_in_level);
 }
 
 /// optional implementation
 #[no_mangle]
 unsafe extern "C" fn zcblive_set_playlayer_time(playlayer_time: f64) {
-    BOT.playlayer_time = playlayer_time;
+    guard((), || BOT.playlayer_time = playlayer_time);
 }
 
 /// can pass NULL to `playlayer`
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_init(playlayer: usize) {
-    BOT.on_init(playlayer);
+    guard((), || BOT.on_init(playlayer));
 }
 
 /// equivalent to passing NULL to `zcblive_on_init`. optional implementation
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_quit() {
-    BOT.on_exit();
+    guard((), || BOT.on_exit());
 }
 
 /// optional implementation
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_death() {
-    BOT.on_death();
+    guard((), || BOT.on_death());
 }
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_do_force_player2_sounds() -> bool {
-    BOT.conf.force_player2_sounds
+    guard(false, || BOT.conf.force_player2_sounds)
 }
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_do_use_alternate_hook() -> bool {
-    BOT.conf.use_alternate_hook
+    guard(false, || BOT.conf.use_alternate_hook)
 }
 
 /// required for release buttons on death
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_update(dt: f32) {
-    BOT.on_update(dt);
+    guard((), || BOT.on_update(dt));
 }
 
 #[repr(C)]
@@ -376,14 +410,16 @@ mod android_entry {
             log::info!("egui initialized ({width}x{height})");
         }
 
-        let _ = egui_gl_hook::paint(
-            width,
-            height,
-            Box::new(|ctx| {
-                BOT.draw_ui(ctx);
-            }),
-        )
-        .map_err(|e| log::error!("paint() failed: {e}"));
+        guard((), || {
+            let _ = egui_gl_hook::paint(
+                width,
+                height,
+                Box::new(|ctx| {
+                    BOT.draw_ui(ctx);
+                }),
+            )
+            .map_err(|e| log::error!("paint() failed: {e}"));
+        });
     }
 
     /// `phase`: 0 began, 1 moved, 2 ended, 3 cancelled. Coordinates are in

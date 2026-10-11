@@ -70,6 +70,10 @@ impl Default for Shortcuts {
 }
 
 fn skip_serializing_selected_device(device: &str) -> bool {
+    // don't touch the audio backend if there's nothing to compare (it can panic on some devices)
+    if device.is_empty() {
+        return true;
+    }
     let is_default = if let Ok(name) = Device::Default.name() {
         name == device
     } else {
@@ -328,6 +332,12 @@ impl Config {
         #[cfg(feature = "geode")]
         {
             self.show_console = false;
+        }
+        // Android: always use the game's FMOD for playback, the other backend
+        // (cpal) is not used there
+        #[cfg(target_os = "android")]
+        {
+            self.use_fmod = true;
         }
         self.ui_scale = self
             .ui_scale
@@ -733,6 +743,7 @@ impl Bot {
                 let mut prev_devices = vec![];
                 loop {
                     if unsafe { BOT.conf.use_fmod } {
+                        std::thread::sleep(Duration::from_millis(500));
                         continue;
                     }
                     if let Ok(devices) = kittyaudio::device_names() {
@@ -1259,9 +1270,9 @@ impl Bot {
                 .max_width(screen.width() - 16.0)
                 .max_height((screen.height() - 16.0).max(120.0));
             ctx.style_mut(|s| {
-    s.spacing.scroll = egui::style::ScrollStyle::solid();
-    s.spacing.scroll.bar_width = 16.0;
-});
+                s.spacing.scroll = egui::style::ScrollStyle::solid();
+                s.spacing.scroll.bar_width = 16.0;
+            });
         }
         let mut scroll_area = egui::ScrollArea::both();
         if mobile {
