@@ -8,6 +8,7 @@
 
 #ifdef GEODE_IS_ANDROID
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCIMEDispatcher.hpp>
 #include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/utils/web.hpp>
 #include <GLES2/gl2.h>
@@ -75,6 +76,11 @@ void zcblive_android_set_ui_visible(bool visible);
 void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
+bool zcblive_android_wants_keyboard();
+void zcblive_android_text(const char* text);
+void zcblive_android_backspace();
+void zcblive_android_set_fmod_system(void* system);
+void zcblive_android_fmod_fallback();
 #endif
 }
 
@@ -247,6 +253,50 @@ class $modify(ZCBDirector, CCDirector) {
         while (zcblive_android_take_open_url(url, sizeof(url))) {
             web::openLinkInBrowser(url);
         }
+
+        // open/close the soft keyboard when a text field of the UI gets/loses focus
+        static bool keyboardOpen = false;
+        bool wantKeyboard = show && zcblive_android_wants_keyboard();
+        if (wantKeyboard != keyboardOpen) {
+            keyboardOpen = wantKeyboard;
+            CCEGLView::get()->setIMEKeyboardState(wantKeyboard);
+        }
+
+        // Use the game's own FMOD system for the clicks instead of creating a
+        // second one (less CPU, less latency). Wait a bit after startup so the
+        // game had time to create it.
+        static bool fmodDone = false;
+        static int fmodFrames = 0;
+        if (!fmodDone && ++fmodFrames > 60) {
+            auto engine = FMODAudioEngine::sharedEngine();
+            if (engine && engine->m_system) {
+                zcblive_android_set_fmod_system(static_cast<void*>(engine->m_system));
+                fmodDone = true;
+            } else if (fmodFrames > 1800) {
+                zcblive_android_fmod_fallback();
+                fmodDone = true;
+            }
+        }
+    }
+};
+
+// Text typed on the soft keyboard goes to the UI while one of its text fields
+// has focus, otherwise to the game as usual.
+class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
+    void dispatchInsertText(const char* text, int len, enumKeyboardType type) {
+        if (text && zcblive_android_wants_keyboard()) {
+            zcblive_android_text(text);
+            return;
+        }
+        CCIMEDispatcher::dispatchInsertText(text, len, type);
+    }
+
+    void dispatchDeleteBackward() {
+        if (zcblive_android_wants_keyboard()) {
+            zcblive_android_backspace();
+            return;
+        }
+        CCIMEDispatcher::dispatchDeleteBackward();
     }
 };
 
