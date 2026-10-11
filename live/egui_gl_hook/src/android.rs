@@ -4,12 +4,12 @@
 //!
 //! Everything here must be called from the GL thread.
 
-use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use std::{
     collections::HashSet,
     ffi::{c_void, CStr},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Same values as cocos2d's `CCTOUCHBEGAN` .. `CCTOUCHCANCELLED`.
@@ -39,6 +39,18 @@ struct EguiState {
     start: Instant,
     screen_px: (u32, u32),
     open_url: Option<String>,
+    /// text / key events coming from the soft keyboard
+    keyboard_events: Vec<Event>,
+    /// true while a text field has focus (updated after every UI run)
+    wants_keyboard: bool,
+    /// result of the last UI run, painted again on frames where the UI did not
+    /// need to be re-run (saves a lot of CPU when nothing changes)
+    cached: Vec<egui::ClippedPrimitive>,
+    cached_pixels_per_point: f32,
+    has_cached: bool,
+    /// when the UI has to be run again even without input (`None` = never)
+    run_at: Option<Instant>,
+    last_size: (u32, u32),
 }
 
 static mut STATE: Option<EguiState> = None;
@@ -144,6 +156,13 @@ pub unsafe fn init() -> Result<(), Error> {
         start: Instant::now(),
         screen_px: (0, 0),
         open_url: None,
+        keyboard_events: Vec::new(),
+        wants_keyboard: false,
+        cached: Vec::new(),
+        cached_pixels_per_point: 1.0,
+        has_cached: false,
+        run_at: None,
+        last_size: (0, 0),
     });
     Ok(())
 }
@@ -161,7 +180,59 @@ pub fn reset_input() {
         state.touches.clear();
         state.primary_touch = None;
         state.owned_touches.clear();
+        state.keyboard_events.clear();
+        state.wants_keyboard = false;
+        state.has_cached = false; // run the UI again as soon as it is shown
         unsafe { BLOCK_RECTS.clear() };
+    }
+}
+
+/// True while a text field of the UI has focus, i.e. the soft keyboard should
+/// be open and typed text should go to the UI.
+pub fn wants_keyboard() -> bool {
+    unsafe { &STATE }
+        .as_ref()
+        .map(|s| s.wants_keyboard)
+        .unwrap_or(false)
+}
+
+/// Text typed on the soft keyboard. A `\n` is the "done"/enter key.
+pub fn push_text(text: &str) {
+    let Some(state) = (unsafe { STATE.as_mut() }) else {
+        return;
+    };
+    let mut buf = String::new();
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\r' {
+            if !buf.is_empty() {
+                state.keyboard_events.push(Event::Text(std::mem::take(&mut buf)));
+            }
+            push_key_events(&mut state.keyboard_events, Key::Enter);
+        } else if !ch.is_control() {
+            buf.push(ch);
+        }
+    }
+    if !buf.is_empty() {
+        state.keyboard_events.push(Event::Text(buf));
+    }
+}
+
+/// Backspace key of the soft keyboard.
+pub fn push_backspace() {
+    if let Some(state) = unsafe { STATE.as_mut() } {
+        push_key_events(&mut state.keyboard_events, Key::Backspace);
+    }
+}
+
+fn push_key_events(events: &mut Vec<Event>, key: Key) {
+    for pressed in [true, false] {
+        events.push(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
     }
 }
 
@@ -204,8 +275,8 @@ pub fn on_touch(phase: i32, id: i32, x: f32, y: f32) -> bool {
     consumed
 }
 
-/// Runs `run_fn` and paints the result over the current framebuffer.
-/// `width`/`height` are the size of the framebuffer in pixels.
+/// Runs `run_fn` (only when needed) and paints the result over the current
+/// framebuffer. `width`/`height` are the size of the framebuffer in pixels.
 pub unsafe fn paint(
     width: u32,
     height: u32,
@@ -214,64 +285,90 @@ pub unsafe fn paint(
     let state = STATE.as_mut().ok_or(Error::NotInit)?;
     state.screen_px = (width, height);
 
-    let zoom = state.egui_ctx.zoom_factor().max(0.01);
-    let mut events = Vec::with_capacity(state.touches.len() * 2);
-    for t in state.touches.drain(..) {
-        let pos = Pos2::new(t.x / zoom, t.y / zoom);
-        events.push(Event::PointerMoved(pos));
-        if t.phase == TOUCH_BEGAN || t.phase == TOUCH_ENDED || t.phase == TOUCH_CANCELLED {
-            events.push(Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed: t.phase == TOUCH_BEGAN,
-                modifiers: Modifiers::NONE,
-            });
+    // The UI only has to be run again when there is input, when the screen
+    // size changed, or when egui asked for a repaint (animations, timers).
+    // On every other frame the previous result is simply painted again.
+    let now = Instant::now();
+    let has_input = !state.touches.is_empty() || !state.keyboard_events.is_empty();
+    let size_changed = state.last_size != (width, height);
+    let timer_due = matches!(state.run_at, Some(t) if now >= t);
+    let must_run = !state.has_cached || has_input || size_changed || timer_due;
+
+    if must_run {
+        state.last_size = (width, height);
+
+        let zoom = state.egui_ctx.zoom_factor().max(0.01);
+        let mut events = Vec::with_capacity(state.touches.len() * 2 + state.keyboard_events.len());
+        for t in state.touches.drain(..) {
+            let pos = Pos2::new(t.x / zoom, t.y / zoom);
+            events.push(Event::PointerMoved(pos));
+            if t.phase == TOUCH_BEGAN || t.phase == TOUCH_ENDED || t.phase == TOUCH_CANCELLED {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: t.phase == TOUCH_BEGAN,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            if t.phase == TOUCH_ENDED || t.phase == TOUCH_CANCELLED {
+                events.push(Event::PointerGone);
+            }
         }
-        if t.phase == TOUCH_ENDED || t.phase == TOUCH_CANCELLED {
-            events.push(Event::PointerGone);
+        events.append(&mut state.keyboard_events);
+
+        let raw_input = RawInput {
+            modifiers: Modifiers::NONE,
+            events,
+            screen_rect: Some(Rect {
+                min: Pos2::ZERO,
+                max: Pos2::new(width as f32 / zoom, height as f32 / zoom),
+            }),
+            time: Some(state.start.elapsed().as_secs_f64()),
+            max_texture_side: None,
+            predicted_dt: 1.0 / 60.0,
+            hovered_files: vec![],
+            dropped_files: vec![],
+            focused: true,
+            ..Default::default()
+        };
+
+        let egui::FullOutput {
+            platform_output,
+            mut textures_delta,
+            shapes,
+            pixels_per_point,
+            viewport_output,
+        } = state.egui_ctx.run(raw_input, &*run_fn);
+
+        if let Some(open_url) = platform_output.open_url {
+            state.open_url = Some(open_url.url);
+        }
+
+        for (id, image_delta) in textures_delta.set {
+            state.painter.set_texture(id, &image_delta);
+        }
+
+        state.cached = state.egui_ctx.tessellate(shapes, pixels_per_point);
+        state.cached_pixels_per_point = pixels_per_point;
+        state.has_cached = true;
+        state.wants_keyboard = state.egui_ctx.wants_keyboard_input();
+
+        // when does egui want to run again?
+        let delay = viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        state.run_at = Instant::now().checked_add(delay);
+
+        for id in textures_delta.free.drain(..) {
+            state.painter.free_texture(id);
         }
     }
 
-    let raw_input = RawInput {
-        modifiers: Modifiers::NONE,
-        events,
-        screen_rect: Some(Rect {
-            min: Pos2::ZERO,
-            max: Pos2::new(width as f32 / zoom, height as f32 / zoom),
-        }),
-        time: Some(state.start.elapsed().as_secs_f64()),
-        max_texture_side: None,
-        predicted_dt: 1.0 / 60.0,
-        hovered_files: vec![],
-        dropped_files: vec![],
-        focused: true,
-        ..Default::default()
-    };
-
-    let egui::FullOutput {
-        platform_output,
-        mut textures_delta,
-        shapes,
-        pixels_per_point,
-        viewport_output: _,
-    } = state.egui_ctx.run(raw_input, &*run_fn);
-
-    if let Some(open_url) = platform_output.open_url {
-        state.open_url = Some(open_url.url);
-    }
-
-    for (id, image_delta) in textures_delta.set {
-        state.painter.set_texture(id, &image_delta);
-    }
-
-    let clipped_primitives = state.egui_ctx.tessellate(shapes, pixels_per_point);
-    state
-        .painter
-        .paint_primitives([width, height], pixels_per_point, &clipped_primitives);
-
-    for id in textures_delta.free.drain(..) {
-        state.painter.free_texture(id);
-    }
+    state.painter.paint_primitives(
+        [width, height],
+        state.cached_pixels_per_point,
+        &state.cached,
+    );
     Ok(())
 }
-
