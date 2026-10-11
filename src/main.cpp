@@ -283,7 +283,7 @@ class $modify(ZCBDirector, CCDirector) {
 // Text typed on the soft keyboard goes to the UI while one of its text fields
 // has focus, otherwise to the game as usual.
 class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
-    void dispatchInsertText(const char* text, int len, enumKeyboardType type) {
+    void dispatchInsertText(const char* text, int len, enumKeyCodes type) {
         if (text && zcblive_android_wants_keyboard()) {
             zcblive_android_text(text);
             return;
