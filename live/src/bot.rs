@@ -1258,7 +1258,10 @@ impl Bot {
                 .default_width((screen.width() * 0.62).clamp(260.0, 460.0))
                 .max_width(screen.width() - 16.0)
                 .max_height((screen.height() - 16.0).max(120.0));
-            ctx.style_mut(|s| s.spacing.scroll_bar_width = 16.0);
+            ctx.style_mut(|s| {
+    s.spacing.scroll = egui::style::ScrollStyle::solid();
+    s.spacing.scroll.bar_width = 16.0;
+});
         }
         let mut scroll_area = egui::ScrollArea::both();
         if mobile {
