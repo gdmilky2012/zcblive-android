@@ -10,6 +10,14 @@ mod win;
 #[cfg(windows)]
 pub use win::*;
 
+/// Only needed on Android (see `android.rs`).
+#[cfg(windows)]
+pub fn clear_block_rects() {}
+
+/// Only needed on Android (see `android.rs`).
+#[cfg(windows)]
+pub fn add_block_rect(_rect: egui::Rect) {}
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]

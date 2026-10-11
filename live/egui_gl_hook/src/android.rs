@@ -43,6 +43,20 @@ struct EguiState {
 
 static mut STATE: Option<EguiState> = None;
 
+/// Areas (in egui points) that belong to the UI this frame: touches that start
+/// inside of them are consumed, everything else goes to the game.
+static mut BLOCK_RECTS: Vec<Rect> = Vec::new();
+
+/// Call at the start of every UI frame.
+pub fn clear_block_rects() {
+    unsafe { BLOCK_RECTS.clear() }
+}
+
+/// Registers an area that must swallow touches (windows, the menu button).
+pub fn add_block_rect(rect: Rect) {
+    unsafe { BLOCK_RECTS.push(rect) }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("state was not initialized")]
@@ -147,6 +161,7 @@ pub fn reset_input() {
         state.touches.clear();
         state.primary_touch = None;
         state.owned_touches.clear();
+        unsafe { BLOCK_RECTS.clear() };
     }
 }
 
@@ -165,10 +180,8 @@ pub fn on_touch(phase: i32, id: i32, x: f32, y: f32) -> bool {
     let zoom = state.egui_ctx.zoom_factor().max(0.01);
     let consumed = match phase {
         TOUCH_BEGAN => {
-            let over_egui = state
-                .egui_ctx
-                .layer_id_at(Pos2::new(x / zoom, y / zoom))
-                .is_some();
+            let pos = Pos2::new(x / zoom, y / zoom);
+            let over_egui = unsafe { BLOCK_RECTS.iter() }.any(|r| r.expand(6.0).contains(pos));
             if over_egui {
                 state.owned_touches.insert(id);
             }
