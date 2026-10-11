@@ -55,6 +55,8 @@ pub fn show_menu_button(ctx: &Context, pos: &mut Option<[f32; 2]>) -> bool {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(BUTTON_SIZE, BUTTON_SIZE), Sense::click_and_drag());
 
+            egui_gl_hook::add_block_rect(rect);
+
             let alpha = if response.is_pointer_button_down_on() {
                 255
             } else {

@@ -1168,6 +1168,9 @@ impl Bot {
                 * egui_gl_hook::platform_scale(),
         );
 
+        // areas that swallow touches (Android), filled below
+        egui_gl_hook::clear_block_rects();
+
         // floating button that opens/closes the menu (it is the only way to do
         // that on Android, there are no hotkeys)
         #[cfg(target_os = "android")]
@@ -1281,7 +1284,7 @@ impl Bot {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         }
 
-        window.show(ctx, |ui| {
+        let window_response = window.show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.conf.stage, Stage::Clickpack, "Clickpack");
                 ui.selectable_value(&mut self.conf.stage, Stage::Audio, "Audio");
@@ -1311,6 +1314,10 @@ impl Bot {
                 };
             });
         });
+
+        if let Some(r) = window_response {
+            egui_gl_hook::add_block_rect(r.response.rect);
+        }
 
         // show clickpackdb, if open
         self.show_clickpackdb_window(ctx, modal.clone());
@@ -2319,7 +2326,7 @@ impl Bot {
                 .reload_clickpacks()
                 .map_err(|e| log::error!("failed to reload clickpacks for clickpackdb: {e}"));
         }
-        egui::Window::new("ClickpackDB")
+        let clickpackdb_response = egui::Window::new("ClickpackDB")
             .open(&mut self.clickpack_db_open)
             .show(ctx, |ui| {
                 self.clickpack_db.show(ui, &ureq_get);
@@ -2359,6 +2366,9 @@ impl Bot {
                     });
                 }
             });
+        if let Some(r) = clickpackdb_response {
+            egui_gl_hook::add_block_rect(r.response.rect);
+        }
     }
 }
 
