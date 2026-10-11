@@ -269,7 +269,12 @@ unsafe extern "C" fn zcblive_uninitialize() {
             let _ = FreeConsole().map_err(|e| log::error!("FreeConsole failed: {e}"));
         }
 
-        BOT = Lazy::new(Box::<Bot>::default);
+        // On Android the sounds belong to the game's FMOD system, which may already
+        // be gone while the process exits: don't touch it, just leave.
+        #[cfg(not(target_os = "android"))]
+        {
+            BOT = Lazy::new(Box::<Bot>::default);
+        }
     })
 }
 
@@ -431,6 +436,41 @@ mod android_entry {
             return false;
         }
         egui_gl_hook::on_touch(phase, id, x, y)
+    }
+
+    /// True while a text field of the UI has focus: the soft keyboard should be
+    /// open and typed text must go to the UI instead of the game.
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_wants_keyboard() -> bool {
+        UI_VISIBLE.load(Ordering::Relaxed) && egui_gl_hook::wants_keyboard()
+    }
+
+    /// UTF-8, NUL terminated text typed on the soft keyboard ("\n" = enter).
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_text(text: *const std::ffi::c_char) {
+        if text.is_null() {
+            return;
+        }
+        let text = std::ffi::CStr::from_ptr(text).to_string_lossy();
+        egui_gl_hook::push_text(&text);
+    }
+
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_backspace() {
+        egui_gl_hook::push_backspace();
+    }
+
+    /// Gives the mod the game's `FMOD::System*` so it does not have to create a
+    /// second FMOD system of its own.
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_set_fmod_system(system: *mut c_void) {
+        guard((), || BOT.attach_game_fmod(system as *mut gfmod::FMOD_SYSTEM));
+    }
+
+    /// Called when the game's FMOD system could not be found for a long time.
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_fmod_fallback() {
+        guard((), || BOT.fallback_own_fmod());
     }
 
     /// Copies the pending url egui wants to open into `buf` (NUL terminated).

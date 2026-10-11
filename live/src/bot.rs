@@ -363,7 +363,7 @@ impl Default for Config {
             use_alternate_hook: false,
             show_console: false,
             stage: Stage::default(),
-            use_fmod: false,
+            use_fmod: cfg!(target_os = "android"),
             cut_sounds: false,
             cut_by_releases: false,
             click_speedhack: 1.0,
@@ -488,6 +488,9 @@ pub struct Bot {
     pub clickpacks: Vec<String>,
     pub last_clickpack_reload: Instant,
     pub system: FmodSystem,
+    /// false when `system` is the game's own FMOD system (Android): then we must
+    /// never release or update it
+    pub owns_fmod: bool,
     pub channel: *mut FMOD_CHANNEL,
     pub env: Env,
     pub toasts: Arc<Mutex<Toasts>>,
@@ -529,6 +532,7 @@ impl Default for Bot {
             clickpacks: vec![],
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
+            owns_fmod: true,
             channel: std::ptr::null_mut(),
             env: Env::load(),
             toasts: Arc::new(Mutex::new(Toasts::new())),
@@ -612,6 +616,24 @@ fn drag_value<Num: emath::Numeric>(
                     .speed(0.01),
             ),
         );
+        // Android: +/- buttons, a drag value is hard to hit exactly with a finger
+        #[cfg(target_os = "android")]
+        {
+            let lo = clamp_range.start().to_f64();
+            let hi = clamp_range.end().to_f64();
+            let mut delta = 0.0;
+            if ui.button("-").clicked() {
+                delta = -0.05;
+            }
+            if ui.button("+").clicked() {
+                delta = 0.05;
+            }
+            if delta != 0.0 {
+                let v = (value.to_f64() + delta).max(lo).min(hi);
+                *value = Num::from_f64((v * 1000.0).round() / 1000.0);
+                resp.as_mut().unwrap().mark_changed();
+            }
+        }
         ui.label(
             if resp.as_ref().unwrap().dragged()
                 && (clamp_range.start() == value || clamp_range.end() == value)
@@ -728,6 +750,14 @@ impl Bot {
     }
 
     pub fn release_fmod(&mut self) {
+        if !self.owns_fmod {
+            // the game's FMOD system, not ours to release
+            *self.system = std::ptr::null_mut();
+            return;
+        }
+        if self.system.is_null() {
+            return;
+        }
         let _ = unsafe {
             FMOD_System_Release(*self.system)
                 .fmod_result()
@@ -763,6 +793,10 @@ impl Bot {
         if !self.conf.use_fmod {
             self.maybe_init_kittyaudio();
         }
+        // On Android the game's own FMOD system is used (see `attach_game_fmod`),
+        // it is not available yet at this point, so the clickpack is preloaded
+        // once it is.
+        #[cfg(not(target_os = "android"))]
         unsafe {
             let _ = self
                 .init_fmod()
@@ -775,6 +809,7 @@ impl Bot {
             .map_err(|e| log::error!("failed to reload clickpacks: {e}"));
 
         // preload clickpack
+        #[cfg(not(target_os = "android"))]
         self.preload_clickpack();
 
         // init game hooks
@@ -783,6 +818,30 @@ impl Bot {
             log::debug!("initializing hooks");
             unsafe { hooks::init_hooks().unwrap() };
         }
+    }
+
+    /// Android: use the FMOD system of the game instead of creating a second
+    /// one (a second FMOD system means a second audio output + mixer thread,
+    /// which costs CPU and adds latency on phones).
+    pub fn attach_game_fmod(&mut self, system: *mut FMOD_SYSTEM) {
+        if system.is_null() || !self.system.is_null() {
+            return;
+        }
+        log::info!("using the game's FMOD system {system:p}");
+        self.system = FmodSystem::new(system);
+        self.owns_fmod = false;
+        self.preload_clickpack();
+    }
+
+    /// Android: the game's FMOD system could not be found, create our own.
+    pub fn fallback_own_fmod(&mut self) {
+        if !self.system.is_null() {
+            return;
+        }
+        log::warn!("game FMOD system not found, creating our own");
+        self.owns_fmod = true;
+        let _ = unsafe { self.init_fmod() }.map_err(|e| log::error!("failed to init fmod: {e}"));
+        self.preload_clickpack();
     }
 
     fn preload_clickpack(&mut self) {
@@ -1064,7 +1123,9 @@ impl Bot {
                 );
                 FMOD_Channel_SetPitch(self.channel, pitch as f32);
                 FMOD_Channel_SetVolume(self.channel, self.prev_volume as _);
-                FMOD_System_Update(*self.system);
+                if self.owns_fmod {
+                    FMOD_System_Update(*self.system);
+                }
             }
         }
         self.prev_times.set_time(
@@ -1152,6 +1213,10 @@ impl Bot {
             self.conf.play_noise = !self.conf.play_noise;
             self.play_noise();
         }
+
+        // the UI is only re-run when something changes (Android); this makes sure
+        // timers (autosave, clickpack reload, toasts) still tick a few times a second
+        ctx.request_repaint_after(Duration::from_millis(500));
 
         // autosave config
         if self.conf != self.prev_conf && self.last_conf_save.elapsed() > Duration::from_secs(5) {
@@ -1635,7 +1700,9 @@ impl Bot {
                 // FMOD_Channel_SetLoopPoints(*fmodn, 0, FMOD_TIMEUNIT_PCM, 1024, FMOD_TIMEUNIT_PCM);
                 FMOD_Channel_SetLoopCount(*fmodn, i32::MAX);
                 FMOD_Channel_SetPitch(*fmodn, self.conf.noise_speedhack as f32);
-                FMOD_System_Update(*self.system);
+                if self.owns_fmod {
+                    FMOD_System_Update(*self.system);
+                }
             }
         };
 
@@ -1694,22 +1761,25 @@ impl Bot {
             },
         );
 
-        help_text(
-            ui,
-            "Use the internal audio engine for integration with internal recorders",
-            |ui| {
-                if ui.checkbox(&mut self.conf.use_fmod, "Use FMOD").changed() {
-                    if self.conf.use_fmod {
-                        log::info!("destroying kittyaudio mixer");
-                        self.mixer = Mixer::new();
-                    } else {
-                        self.maybe_init_kittyaudio();
+        // Android always uses the game's FMOD (the other audio backend does not work there)
+        if !cfg!(target_os = "android") {
+            help_text(
+                ui,
+                "Use the internal audio engine for integration with internal recorders",
+                |ui| {
+                    if ui.checkbox(&mut self.conf.use_fmod, "Use FMOD").changed() {
+                        if self.conf.use_fmod {
+                            log::info!("destroying kittyaudio mixer");
+                            self.mixer = Mixer::new();
+                        } else {
+                            self.maybe_init_kittyaudio();
+                        }
+                        self.play_noise();
                     }
-                    self.play_noise();
-                }
-            },
-        );
-        ui.add_enabled_ui(!self.conf.use_fmod, |ui| self.show_device_switcher(ui));
+                },
+            );
+            ui.add_enabled_ui(!self.conf.use_fmod, |ui| self.show_device_switcher(ui));
+        }
 
         ui.separator();
 
@@ -1933,8 +2003,10 @@ impl Bot {
         });
 
         ui.collapsing("Advanced", |ui| {
-            let last_bufsize = self.mixer.renderer.guard().last_buffer_size;
-            ui.label(format!("Real buffer size (kittyaudio): {last_bufsize}"));
+            if !cfg!(target_os = "android") {
+                let last_bufsize = self.mixer.renderer.guard().last_buffer_size;
+                ui.label(format!("Real buffer size (kittyaudio): {last_bufsize}"));
+            }
             help_text(
                 ui,
                 "Keep playing noise even if the clickbot is disabled",
@@ -1943,54 +2015,57 @@ impl Bot {
                 },
             );
 
-            let prev_bufsize = self.conf.buffer_size;
-            help_text(
-                ui,
-                "Audio buffer size in samples. Lower value means lower latency.\n\
-                Click \"Apply\" below to apply changes (if any)",
-                |ui| {
-                    ui.label("Buffer size");
-                },
-            );
-            if u32_edit_field_min1(ui, &mut self.conf.buffer_size).changed() {
-                self.buffer_size_changed = prev_bufsize != self.conf.buffer_size;
-            }
+            // buffer size only applies to the PC audio backends
+            if !cfg!(target_os = "android") {
+                let prev_bufsize = self.conf.buffer_size;
+                help_text(
+                    ui,
+                    "Audio buffer size in samples. Lower value means lower latency.\n\
+                    Click \"Apply\" below to apply changes (if any)",
+                    |ui| {
+                        ui.label("Buffer size");
+                    },
+                );
+                if u32_edit_field_min1(ui, &mut self.conf.buffer_size).changed() {
+                    self.buffer_size_changed = prev_bufsize != self.conf.buffer_size;
+                }
 
-            if self.buffer_size_changed {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Apply")
-                        .on_hover_text("Apply buffer size changes")
-                        .clicked()
-                    {
-                        if !self.conf.use_fmod {
-                            self.maybe_init_kittyaudio();
-                            self.play_noise();
-                        } else {
-                            self.show_fmod_buffersize_warn = true;
+                if self.buffer_size_changed {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Apply")
+                            .on_hover_text("Apply buffer size changes")
+                            .clicked()
+                        {
+                            if !self.conf.use_fmod {
+                                self.maybe_init_kittyaudio();
+                                self.play_noise();
+                            } else {
+                                self.show_fmod_buffersize_warn = true;
+                            }
+                            self.buffer_size_changed = false;
                         }
-                        self.buffer_size_changed = false;
-                    }
 
-                    if self.conf.buffer_size > 300_000 {
-                        ui.label(
-                            RichText::new("WARN: Using a high buffer size might cause instability")
-                                .color(Color32::YELLOW),
-                        );
-                    }
-                });
-            }
-            if self.show_fmod_buffersize_warn && self.conf.buffer_size != self.startup_buffer_size {
-                ui.label(
-                    RichText::new("WARN: Restart the game to apply FMOD buffer size changes")
-                        .color(Color32::YELLOW),
-                );
-            }
-            if self.conf.use_fmod && self.startup_buffer_size < 10 {
-                ui.label(
-                    "If you don't hear any audio, it might be because your buffer size is set too low. \
-                    The recommended value for FMOD is 10."
-                );
+                        if self.conf.buffer_size > 300_000 {
+                            ui.label(
+                                RichText::new("WARN: Using a high buffer size might cause instability")
+                                    .color(Color32::YELLOW),
+                            );
+                        }
+                    });
+                }
+                if self.show_fmod_buffersize_warn && self.conf.buffer_size != self.startup_buffer_size {
+                    ui.label(
+                        RichText::new("WARN: Restart the game to apply FMOD buffer size changes")
+                            .color(Color32::YELLOW),
+                    );
+                }
+                if self.conf.use_fmod && self.startup_buffer_size < 10 {
+                    ui.label(
+                        "If you don't hear any audio, it might be because your buffer size is set too low. \
+                        The recommended value for FMOD is 10."
+                    );
+                }
             }
         });
 
