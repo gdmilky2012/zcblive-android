@@ -131,26 +131,34 @@ static bool hasPauseLayerIn(CCNode* node) {
     return false;
 }
 
+// looks for a pause layer in `node` and its descendants, `depth` levels deep.
+// Nodes at the last level are only type-checked (their children are not
+// visited), so we never walk through thousands of level objects.
+static bool findPauseLayer(CCNode* node, int depth) {
+    if (!node)
+        return false;
+    if (hasPauseLayerIn(node))
+        return true;
+    if (depth <= 0)
+        return false;
+    auto children = node->getChildren();
+    if (!children)
+        return false;
+    for (auto child : CCArrayExt<CCNode*>(children)) {
+        if (findPauseLayer(child, depth - 1))
+            return true;
+    }
+    return false;
+}
+
 static bool isGamePaused() {
     auto scene = CCDirector::get()->getRunningScene();
     if (!scene)
         return false;
 
-    // the pause layers are added to the scene; also look one level deeper
-    // (but never inside the game layers themselves, they have lots of children)
-    for (auto child : CCArrayExt<CCNode*>(scene->getChildren())) {
-        if (hasPauseLayerIn(child))
-            return true;
-        if (typeinfo_cast<GJBaseGameLayer*>(child))
-            continue;
-        if (auto grandChildren = child->getChildren()) {
-            for (auto grandChild : CCArrayExt<CCNode*>(grandChildren)) {
-                if (hasPauseLayerIn(grandChild))
-                    return true;
-            }
-        }
-    }
-    return false;
+    // the pause layers (PauseLayer / EditorPauseLayer) live somewhere near the
+    // top of the scene; the editor one can be a bit deeper than the game one
+    return findPauseLayer(scene, 3);
 }
 
 static bool shouldShowUI() {
