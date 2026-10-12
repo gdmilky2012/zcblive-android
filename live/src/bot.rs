@@ -887,7 +887,7 @@ impl Bot {
                     for dirname in &self.clickpacks {
                         if dirname == name {
                             prev_join_handle = Some(preload_clickpack(
-                                utils::data_path("clickpacks").join(dirname),
+                                utils::clickpack_dir(dirname),
                                 self.toasts.clone(),
                                 prev_join_handle,
                                 *load_for,
@@ -1169,12 +1169,22 @@ impl Bot {
         let path = clickpacks_dir.as_path();
         std::fs::create_dir_all(path)?;
         let dir = path.read_dir()?;
+        // Android also has a visible folder next to the hidden `.zcb`
+        let extra_dir = utils::extra_clickpacks_dir();
+        let extra_entries = extra_dir.as_ref().and_then(|extra| {
+            let _ = std::fs::create_dir_all(extra)
+                .map_err(|e| log::error!("failed to create {extra:?}: {e}"));
+            extra.read_dir().ok()
+        });
         let prev_clickpacks = std::mem::take(&mut self.clickpacks);
-        for entry in dir {
+        for entry in dir.chain(extra_entries.into_iter().flatten()) {
             let entry = entry?;
             let path = entry.path();
             if path.is_dir() {
                 let name = path.file_name().unwrap().to_string_lossy().to_string();
+                if self.clickpacks.contains(&name) {
+                    continue; // same name in both folders
+                }
                 self.clickpack_db.mark_downloaded(&name, path, true);
                 self.clickpacks.push(name);
             }
@@ -2164,7 +2174,7 @@ impl Bot {
                 for dirname in &self.clickpacks {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let load_for = self.conf.load_clickpack_for;
-                    let path = utils::data_path("clickpacks").join(dirname);
+                    let path = utils::clickpack_dir(dirname);
                     if ui
                         .selectable_label(&self.clickpack.name == dirname, dirname)
                         .clicked()
@@ -2239,8 +2249,8 @@ impl Bot {
                 ui.label(format!("Selected clickpack: \"{}\"", self.clickpack.name));
             } else {
                 ui.label(format!(
-                    "…or put clickpacks in {}/clickpacks",
-                    utils::data_dir_label()
+                    "…or put clickpacks in {}",
+                    utils::clickpacks_label()
                 ));
             }
         });
@@ -2293,14 +2303,14 @@ impl Bot {
                 help_text(
                     ui,
                     &format!(
-                        "If there's no folders inside {0}/clickpacks,\n\
+                        "If there's no folders inside {0},\n\
                         there will be an option to choose the clickpack manually",
-                        utils::data_dir_label()
+                        utils::clickpacks_label()
                     ),
                     |ui| {
                         ui.label(format!(
-                            "Put clickpacks in {}/clickpacks",
-                            utils::data_dir_label()
+                            "Put clickpacks in {}",
+                            utils::clickpacks_label()
                         ));
                     },
                 );
