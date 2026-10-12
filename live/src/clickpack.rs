@@ -271,7 +271,7 @@ impl SoundWrapper {
             // we ignore this error because it doesn't matter if you use the kittyaudio backend
             let _ = FMOD_System_CreateSound(
                 system,
-                sound.frames.as_ptr() as *const i8,
+                sound.frames.as_ptr() as *const std::ffi::c_char,
                 FMOD_OPENMEMORY | FMOD_OPENRAW | FMOD_LOOP_OFF,
                 &mut exinfo,
                 &mut fmod_sound,
