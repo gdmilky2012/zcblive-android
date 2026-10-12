@@ -1672,12 +1672,30 @@ impl Bot {
         };
         let start_fmod_noise = |fmodn: &mut *mut FMOD_CHANNEL| unsafe {
             if let Some(noise) = self.clickpack.noise.clone() {
+                if noise.fmod_sound.is_null() || self.system.is_null() {
+                    log::error!(
+                        "noise: can't play, fmod sound null: {}, fmod system null: {}",
+                        noise.fmod_sound.is_null(),
+                        self.system.is_null()
+                    );
+                    self.toasts.lock().add(Toast::error(
+                        "Noise could not be played (audio not ready). See zcblive.log",
+                    ));
+                    return;
+                }
+                // the sound was created with FMOD_LOOP_OFF, switch it to looping,
+                // otherwise the noise would play once and stop
+                let _ = FMOD_Sound_SetMode(noise.fmod_sound, FMOD_LOOP_NORMAL | FMOD_2D)
+                    .fmod_result()
+                    .map_err(|e| log::warn!("noise: FMOD_Sound_SetMode failed: {e}"));
                 // get sound length
                 // let mut length = 0u32;
                 // FMOD_Sound_GetLength(noise.fmod_sound, &mut length, FMOD_TIMEUNIT_PCM);
 
                 // set loop points for sound
-                FMOD_Sound_SetLoopCount(noise.fmod_sound, i32::MAX);
+                let _ = FMOD_Sound_SetLoopCount(noise.fmod_sound, -1)
+                    .fmod_result()
+                    .map_err(|e| log::warn!("noise: FMOD_Sound_SetLoopCount failed: {e}"));
                 // FMOD_Sound_SetLoopPoints(
                 //     noise.fmod_sound,
                 //     0,
@@ -1687,18 +1705,27 @@ impl Bot {
                 // );
 
                 // play the sound
-                FMOD_System_PlaySound(
+                let played = FMOD_System_PlaySound(
                     *self.system,
                     noise.fmod_sound,
                     std::ptr::null_mut(),
                     0,
                     fmodn,
-                );
+                )
+                .fmod_result();
+                if let Err(e) = played {
+                    log::error!("noise: FMOD_System_PlaySound failed: {e}");
+                    self.toasts.lock().add(Toast::error(format!(
+                        "Noise could not be played: {e}. See zcblive.log"
+                    )));
+                    return;
+                }
+                log::info!("noise: started playing (volume {})", self.conf.noise_volume);
 
                 // update channel
                 FMOD_Channel_SetVolume(*fmodn, self.conf.noise_volume as _);
                 // FMOD_Channel_SetLoopPoints(*fmodn, 0, FMOD_TIMEUNIT_PCM, 1024, FMOD_TIMEUNIT_PCM);
-                FMOD_Channel_SetLoopCount(*fmodn, i32::MAX);
+                FMOD_Channel_SetLoopCount(*fmodn, -1);
                 FMOD_Channel_SetPitch(*fmodn, self.conf.noise_speedhack as f32);
                 if self.owns_fmod {
                     FMOD_System_Update(*self.system);
@@ -1746,16 +1773,23 @@ impl Bot {
                         self.open_noise_toggle_toast();
                     }
 
-                    if drag_value(
+                    let volume_response = drag_value(
                         ui,
                         &mut self.conf.noise_volume,
                         "Noise volume",
                         0.0..=f64::INFINITY,
                         "",
-                    )
-                    .drag_stopped()
-                    {
+                    );
+                    if volume_response.drag_stopped() {
                         self.play_noise(); // restart noise
+                    } else if volume_response.changed() && !self.fmod_noise_sound.is_null() {
+                        // +/- buttons or typed value: change the volume of the playing noise right away
+                        unsafe {
+                            FMOD_Channel_SetVolume(
+                                self.fmod_noise_sound,
+                                self.conf.noise_volume as f32,
+                            );
+                        }
                     }
                 });
             },

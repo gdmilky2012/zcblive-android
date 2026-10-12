@@ -161,6 +161,69 @@ unsafe extern "system" fn zcblive_main(_hmod: *mut c_void) -> u32 {
 
 // DLL externs
 
+/// Tiny file logger for Android, logcat is hard to get at on a phone.
+#[cfg(target_os = "android")]
+mod file_logger {
+    use parking_lot::Mutex;
+    use std::{
+        io::Write,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    /// stop writing after this many bytes so the file can't grow forever
+    const MAX_BYTES: usize = 512 * 1024;
+
+    struct FileLogger {
+        file: Mutex<Option<std::fs::File>>,
+        written: AtomicUsize,
+    }
+
+    impl log::Log for FileLogger {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            if metadata.target().starts_with("zcblive") {
+                metadata.level() <= log::Level::Info
+            } else {
+                metadata.level() <= log::Level::Warn
+            }
+        }
+
+        fn log(&self, record: &log::Record) {
+            if !self.enabled(record.metadata()) || self.written.load(Ordering::Relaxed) > MAX_BYTES
+            {
+                return;
+            }
+            let line = format!(
+                "[{}] {}: {}\n",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+            self.written.fetch_add(line.len(), Ordering::Relaxed);
+            if let Some(file) = self.file.lock().as_mut() {
+                let _ = file.write_all(line.as_bytes());
+            }
+        }
+
+        fn flush(&self) {
+            if let Some(file) = self.file.lock().as_mut() {
+                let _ = file.flush();
+            }
+        }
+    }
+
+    pub fn init() {
+        let path = crate::utils::data_dir().with_file_name("zcblive.log");
+        let file = std::fs::File::create(path).ok();
+        let logger = FileLogger {
+            file: Mutex::new(file),
+            written: AtomicUsize::new(0),
+        };
+        if log::set_boxed_logger(Box::new(logger)).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+    }
+}
+
 /// Set after a panic in the bot. Everything is turned off from then on, so a
 /// bug in the mod can never take the whole game down with it (unwinding out
 /// of an `extern "C"` function aborts the process).
@@ -199,11 +262,8 @@ unsafe extern "C" fn zcblive_initialize() {
     // there is no stdin/stdout on Android, send everything to logcat
     #[cfg(target_os = "android")]
     {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Debug)
-                .with_tag("zcblive"),
-        );
+        // everything important is written to <save dir>/zcblive.log (truncated at every start)
+        file_logger::init();
         // also write panics to a file, logcat is hard to get at on a phone:
         // <Geode save dir of the mod>/zcblive_panic.log
         std::panic::set_hook(Box::new(|info| {

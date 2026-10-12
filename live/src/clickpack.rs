@@ -271,7 +271,7 @@ impl SoundWrapper {
             // we ignore this error because it doesn't matter if you use the kittyaudio backend
             let _ = FMOD_System_CreateSound(
                 system,
-                sound.frames.as_ptr() as *const std::ffi::c_char,
+                sound.frames.as_ptr() as *const i8,
                 FMOD_OPENMEMORY | FMOD_OPENRAW | FMOD_LOOP_OFF,
                 &mut exinfo,
                 &mut fmod_sound,
@@ -548,7 +548,24 @@ impl Clickpack {
             return;
         };
         // try to load noise
-        self.noise = SoundWrapper::from_path(system, &path).ok();
+        self.noise = match SoundWrapper::from_path(system, &path) {
+            Ok(noise) => {
+                log::info!(
+                    "loaded noise file {path:?} ({} frames), FMOD sound: {}",
+                    noise.sound.frames.len(),
+                    if noise.fmod_sound.is_null() {
+                        "FAILED (null)"
+                    } else {
+                        "ok"
+                    }
+                );
+                Some(noise)
+            }
+            Err(e) => {
+                log::error!("failed to load noise file {path:?}: {e}");
+                None
+            }
+        };
     }
 
     pub fn load_from_path(
