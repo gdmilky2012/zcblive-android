@@ -108,7 +108,7 @@ fn bar_button(ui: &mut egui::Ui, label: &str, width: f32) -> bool {
         Color32::from_gray(45)
     };
     ui.painter()
-        .rect(rect, 6.0, fill, egui::Stroke::new(1.0, Color32::from_gray(130)));
+        .rect(rect, 6.0, fill, egui::Stroke::new(1.0_f32, Color32::from_gray(130)));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -125,7 +125,7 @@ fn bar_button(ui: &mut egui::Ui, label: &str, width: f32) -> bool {
 /// work.
 pub fn show_keyboard_bar(ctx: &Context) {
     let now = Instant::now();
-    let focused = ctx.memory(|m| m.focus());
+    let focused = ctx.memory(|m| m.focused());
     let last = {
         let mut guard = LAST_FOCUS.lock();
         if ctx.wants_keyboard_input() {
