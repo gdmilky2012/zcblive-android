@@ -1253,6 +1253,7 @@ impl Bot {
             if crate::android_ui::show_menu_button(ctx, &mut self.conf.button_pos) {
                 self.conf.hidden = !self.conf.hidden;
             }
+            crate::android_ui::show_keyboard_bar(ctx);
         }
 
         // dialog on first launch
