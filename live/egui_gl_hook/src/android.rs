@@ -224,6 +224,23 @@ pub fn push_backspace() {
     }
 }
 
+/// Enter key (used by the on-screen keyboard helper bar).
+pub fn push_enter() {
+    if let Some(state) = unsafe { STATE.as_mut() } {
+        push_key_events(&mut state.keyboard_events, Key::Enter);
+    }
+}
+
+/// Deletes the whole text of the focused text field (many backspaces, this
+/// works no matter what the soft keyboard thinks the text is).
+pub fn push_clear_text() {
+    if let Some(state) = unsafe { STATE.as_mut() } {
+        for _ in 0..80 {
+            push_key_events(&mut state.keyboard_events, Key::Backspace);
+        }
+    }
+}
+
 fn push_key_events(events: &mut Vec<Event>, key: Key) {
     for pressed in [true, false] {
         events.push(Event::Key {
