@@ -340,6 +340,9 @@ unsafe extern "C" fn zcblive_uninitialize() {
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_action(button: u8, player2: bool, push: bool) {
+        if !(1..=3).contains(&button) {
+        return;
+        }
     guard((), || BOT.on_action(Button::from_u8(button), player2, push));
 }
 
