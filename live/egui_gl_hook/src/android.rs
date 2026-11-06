@@ -269,7 +269,13 @@ pub fn on_touch(phase: i32, id: i32, x: f32, y: f32) -> bool {
     let consumed = match phase {
         TOUCH_BEGAN => {
             let pos = Pos2::new(x / zoom, y / zoom);
-            let over_egui = unsafe { BLOCK_RECTS.iter() }.any(|r| r.expand(6.0).contains(pos));
+            let in_rect = unsafe { BLOCK_RECTS.iter() }.any(|r| r.expand(6.0).contains(pos));
+            // also covers combo box popups, dialogs and anything else egui draws
+            let in_layer = state
+                .egui_ctx
+                .layer_id_at(pos)
+                .map_or(false, |l| l.order != egui::Order::Background);
+            let over_egui = in_rect || in_layer;
             if over_egui {
                 state.owned_touches.insert(id);
             }
