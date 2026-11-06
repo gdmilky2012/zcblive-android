@@ -1023,12 +1023,6 @@ impl Bot {
         if !self.playlayer.is_null() {
             return;
         }
-        // the clickpack is being (un)loaded on another thread: its sounds are
-        // freed / incomplete right now, playing them gives silence, garbage
-        // noise or a crash
-        if self.is_loading_clickpack() {
-            return;
-        }
         if button.is_platformer()
             && !self.conf.force_playing_platformer
             && !self.clickpack.has_platformer_sounds
@@ -1149,10 +1143,9 @@ impl Bot {
                     if FAILED.fetch_add(1, Ordering::Relaxed) < 100 {
                         log::error!("click: FMOD_System_PlaySound failed: {e}");
                     }
-                } else {
-                    FMOD_Channel_SetPitch(self.channel, pitch as f32);
-                    FMOD_Channel_SetVolume(self.channel, self.prev_volume.clamp(0.0, 1.0) as _);
                 }
+                FMOD_Channel_SetPitch(self.channel, pitch as f32);
+                FMOD_Channel_SetVolume(self.channel, self.prev_volume as _);
                 if self.owns_fmod {
                     FMOD_System_Update(*self.system);
                 }
