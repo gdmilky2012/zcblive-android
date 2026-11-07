@@ -1037,22 +1037,11 @@ impl Bot {
         let prev_time =
             self.prev_times
                 .get_prev_time(button, player2, self.conf.decouple_platformer);
-        // A second "push" while the bot still thinks the button is down is normally
-        // a duplicate event (ignored). But if the last event was a while ago, the
-        // release was missed (stopping a playtest in the editor, a pause, ...) and
-        // the bot is stuck: accept the push, otherwise every click would be lost.
+        // If the release was missed (e.g. playtest stopped while holding the
+        // button in the editor), accept a new push after 0.3s instead of
+        // skipping every click.
         let stale_push = push && prev_time.typ.is_click() && (now - prev_time.time).abs() > 0.3;
         if prev_time.typ.is_click() == push && !stale_push {
-            // diagnostics: a skipped click is exactly "a click that doesn't play"
-            static SKIPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = SKIPPED.fetch_add(1, Ordering::Relaxed);
-            if n < 300 {
-                log::info!(
-                    "click skipped #{n}: {button:?} p2={player2} push={push}, the bot already thinks the button is {} ({:.3}s ago)",
-                    if push { "down" } else { "up" },
-                    (now - prev_time.time).abs()
-                );
-            }
             return;
         }
         let dt = (now - prev_time.time).abs();
@@ -1129,21 +1118,13 @@ impl Bot {
             self.mixer.play(click.sound);
         } else {
             unsafe {
-                let played = FMOD_System_PlaySound(
+                FMOD_System_PlaySound(
                     *self.system,
                     click.fmod_sound,
                     std::ptr::null_mut(),
                     0,
                     &mut self.channel,
-                )
-                .fmod_result();
-                if let Err(e) = played {
-                    static FAILED: std::sync::atomic::AtomicU32 =
-                        std::sync::atomic::AtomicU32::new(0);
-                    if FAILED.fetch_add(1, Ordering::Relaxed) < 100 {
-                        log::error!("click: FMOD_System_PlaySound failed: {e}");
-                    }
-                }
+                );
                 FMOD_Channel_SetPitch(self.channel, pitch as f32);
                 FMOD_Channel_SetVolume(self.channel, self.prev_volume as _);
                 if self.owns_fmod {
