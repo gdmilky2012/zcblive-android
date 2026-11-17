@@ -1118,15 +1118,23 @@ impl Bot {
             self.mixer.play(click.sound);
         } else {
             unsafe {
-                FMOD_System_PlaySound(
+                // Start paused, set volume/pitch, then unpause. Starting the
+                // sound unpaused and changing the volume afterwards lets the
+                // first audio block play at full volume (volume setting seems
+                // ignored) and can crackle.
+                let started = FMOD_System_PlaySound(
                     *self.system,
                     click.fmod_sound,
                     std::ptr::null_mut(),
-                    0,
+                    1,
                     &mut self.channel,
-                );
-                FMOD_Channel_SetPitch(self.channel, pitch as f32);
-                FMOD_Channel_SetVolume(self.channel, self.prev_volume as _);
+                )
+                .fmod_result();
+                if started.is_ok() {
+                    FMOD_Channel_SetPitch(self.channel, pitch as f32);
+                    FMOD_Channel_SetVolume(self.channel, self.prev_volume as _);
+                    FMOD_Channel_SetPaused(self.channel, 0);
+                }
                 if self.owns_fmod {
                     FMOD_System_Update(*self.system);
                 }
