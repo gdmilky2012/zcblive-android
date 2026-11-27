@@ -6,14 +6,18 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 
-#ifdef GEODE_IS_ANDROID
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCIMEDispatcher.hpp>
 #include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/loader/GameEvent.hpp>
 #include <Geode/loader/SettingV3.hpp>
+#ifdef GEODE_IS_IOS
+#include <OpenGLES/ES2/gl.h>
+#else
 #include <GLES2/gl2.h>
+#endif
 #include <vector>
 #endif
 
@@ -73,7 +77,7 @@ void zcblive_on_update(float dt);
 void zcblive_on_wgl_swap_buffers(HDC hdc);
 #endif
 
-#ifdef GEODE_IS_ANDROID
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 void zcblive_android_set_ui_visible(bool visible);
 void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
@@ -118,7 +122,7 @@ class $modify(CCEGLView) {
 // clang-format on
 #endif
 
-#ifdef GEODE_IS_ANDROID
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 // ---------------------------------------------------------------------------
 // Android: the menu button / menu is only shown outside of levels and while
 // the game (or the editor) is paused. It is drawn by the Rust side with egui,
@@ -363,7 +367,7 @@ void onUnload() {
 }
 
 $on_mod(Loaded) {
-#ifdef GEODE_IS_ANDROID
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
     // config, clickpacks, ... go in the mod's save directory
     auto saveDir = Mod::get()->getSaveDir().string();
     zcblive_set_data_dir(saveDir.c_str());
@@ -495,7 +499,7 @@ class $modify(LevelEditorLayer) {
 };
 // clang-format on
 
-#ifdef GEODE_IS_ANDROID
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 // Keybinds from the mod settings (physical / bluetooth keyboard).
 $on_game(Loaded) {
     listenForKeybindSettingPresses("toggle-menu-key", [](Keybind const&, bool down, bool repeat, double) {

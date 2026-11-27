@@ -27,6 +27,11 @@ jobs:
             rust_target: armv7-linux-androideabi
             abi: armeabi-v7a
 
+          - name: iOS
+            os: macos-latest
+            target: iOS
+            rust_target: aarch64-apple-ios
+
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
 
@@ -42,13 +47,21 @@ jobs:
 
       # Android: the Rust part is cross-compiled here, CMake only links it
       - name: Build the Rust library (Android)
-        if: matrix.config.target != ''
+        if: startsWith(matrix.config.target, 'Android')
         shell: bash
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo install cargo-ndk --locked
           cd live
           cargo ndk -t ${{ matrix.config.abi }} build --release --features geode
+
+      # iOS: same thing with a plain cargo build for the iOS target
+      - name: Build the Rust library (iOS)
+        if: matrix.config.target == 'iOS'
+        shell: bash
+        run: |
+          cd live
+          cargo build --release --features geode --target aarch64-apple-ios
 
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main

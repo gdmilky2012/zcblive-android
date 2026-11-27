@@ -335,7 +335,7 @@ impl Config {
         }
         // Android: always use the game's FMOD for playback, the other backend
         // (cpal) is not used there
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             self.use_fmod = true;
         }
@@ -363,7 +363,7 @@ impl Default for Config {
             use_alternate_hook: false,
             show_console: false,
             stage: Stage::default(),
-            use_fmod: cfg!(target_os = "android"),
+            use_fmod: cfg!(mobile),
             cut_sounds: false,
             cut_by_releases: false,
             click_speedhack: 1.0,
@@ -617,7 +617,7 @@ fn drag_value<Num: emath::Numeric>(
             ),
         );
         // Android: +/- buttons, a drag value is hard to hit exactly with a finger
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             let lo = clamp_range.start().to_f64();
             let hi = clamp_range.end().to_f64();
@@ -796,7 +796,7 @@ impl Bot {
         // On Android the game's own FMOD system is used (see `attach_game_fmod`),
         // it is not available yet at this point, so the clickpack is preloaded
         // once it is.
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         unsafe {
             let _ = self
                 .init_fmod()
@@ -809,7 +809,7 @@ impl Bot {
             .map_err(|e| log::error!("failed to reload clickpacks: {e}"));
 
         // preload clickpack
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         self.preload_clickpack();
 
         // init game hooks
@@ -1277,7 +1277,7 @@ impl Bot {
 
         // floating button that opens/closes the menu (it is the only way to do
         // that on Android, there are no hotkeys)
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             if crate::android_ui::show_menu_button(ctx, &mut self.conf.button_pos) {
                 self.conf.hidden = !self.conf.hidden;
@@ -1291,7 +1291,7 @@ impl Bot {
                 modal.title(ui, "Welcome to ZCB Live!");
                 modal.body_and_icon(
                     ui,
-                    if cfg!(target_os = "android") {
+                    if cfg!(mobile) {
                         "This seems to be your first time using ZCB Live.\n\
                         • Tap the ZCB button to open or close the menu\n\
                         • You can drag the button to move it\n\
@@ -1368,7 +1368,7 @@ impl Bot {
 
         // on phones the screen is small: keep the window inside of it and
         // always show a (big) scroll bar so the whole menu can be reached
-        let mobile = cfg!(target_os = "android");
+        let mobile = cfg!(mobile);
         let screen = ctx.screen_rect();
         let mut window = egui::Window::new("ZCB Live");
         if mobile {
@@ -1460,7 +1460,7 @@ impl Bot {
         ctx: &egui::Context,
         modal: Arc<Mutex<Modal>>,
     ) {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         ui.collapsing("Shortcuts", |ui| {
             let mut show_shortcut = |shortcut: &mut Shortcut, id: &'static str, name: &str| {
                 ui.horizontal(|ui| {
@@ -1836,7 +1836,7 @@ impl Bot {
         );
 
         // Android always uses the game's FMOD (the other audio backend does not work there)
-        if !cfg!(target_os = "android") {
+        if !cfg!(mobile) {
             help_text(
                 ui,
                 "Use the internal audio engine for integration with internal recorders",
@@ -2077,7 +2077,7 @@ impl Bot {
         });
 
         ui.collapsing("Advanced", |ui| {
-            if !cfg!(target_os = "android") {
+            if !cfg!(mobile) {
                 let last_bufsize = self.mixer.renderer.guard().last_buffer_size;
                 ui.label(format!("Real buffer size (kittyaudio): {last_bufsize}"));
             }
@@ -2090,7 +2090,7 @@ impl Bot {
             );
 
             // buffer size only applies to the PC audio backends
-            if !cfg!(target_os = "android") {
+            if !cfg!(mobile) {
                 let prev_bufsize = self.conf.buffer_size;
                 help_text(
                     ui,

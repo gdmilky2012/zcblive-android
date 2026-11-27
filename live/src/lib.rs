@@ -1,7 +1,7 @@
 mod bot;
 mod clickpack;
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 mod android_ui;
 
 #[cfg(not(feature = "geode"))]
@@ -162,7 +162,7 @@ unsafe extern "system" fn zcblive_main(_hmod: *mut c_void) -> u32 {
 // DLL externs
 
 /// Tiny file logger for Android, logcat is hard to get at on a phone.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 mod file_logger {
     use parking_lot::Mutex;
     use std::{
@@ -248,7 +248,7 @@ fn guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 #[no_mangle]
 unsafe extern "C" fn zcblive_initialize() {
     // wait for enter key on panics
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     {
         let panic_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &std::panic::PanicInfo<'_>| {
@@ -260,7 +260,7 @@ unsafe extern "C" fn zcblive_initialize() {
     }
 
     // there is no stdin/stdout on Android, send everything to logcat
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     {
         // everything important is written to <save dir>/zcblive.log (truncated at every start)
         file_logger::init();
@@ -281,7 +281,7 @@ unsafe extern "C" fn zcblive_initialize() {
     #[cfg(not(feature = "geode"))]
     BOT.maybe_alloc_console();
 
-    #[cfg(all(feature = "geode", not(target_os = "android")))]
+    #[cfg(all(feature = "geode", not(mobile)))]
     let _ = simple_logger::SimpleLogger::new().init();
 
     #[cfg(all(windows, not(feature = "geode")))]
@@ -331,7 +331,7 @@ unsafe extern "C" fn zcblive_uninitialize() {
 
         // On Android the sounds belong to the game's FMOD system, which may already
         // be gone while the process exits: don't touch it, just leave.
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         {
             BOT = Lazy::new(Box::<Bot>::default);
         }
@@ -442,13 +442,13 @@ unsafe extern "C" fn zcblive_set_data_dir(path: *const std::ffi::c_char) {
     }
     let base = std::path::PathBuf::from(std::ffi::CStr::from_ptr(path).to_string_lossy().to_string());
     let _ = std::fs::create_dir_all(&base);
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     let _ = std::env::set_current_dir(&base)
         .map_err(|e| log::error!("failed to set working directory to {base:?}: {e}"));
     utils::set_data_dir(base.join(".zcb"));
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 mod android_entry {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};

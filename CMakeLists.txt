@@ -37,9 +37,20 @@ if (ANDROID)
             "  cd live && cargo ndk -t ${ANDROID_ABI} build --release --features geode")
     endif()
     set_target_properties(zcblive_rust PROPERTIES IMPORTED_LOCATION ${ZCB_RUST_LIB})
-    target_link_libraries(${PROJECT_NAME} zcblive_rust log android GLESv2 OpenSLES)
+    target_link_libraries(${PROJECT_NAME} zcblive_rust log android GLESv2)
     # don't export the Rust runtime symbols (could clash with the game / other mods)
     target_link_options(${PROJECT_NAME} PRIVATE -Wl,--exclude-libs,ALL)
+elseif (GEODE_TARGET_PLATFORM STREQUAL "iOS")
+    # The Rust part is built beforehand (see .github/workflows/multi-platform.yml):
+    #   cd live && cargo build --release --features geode --target aarch64-apple-ios
+    set(ZCB_RUST_LIB ${CMAKE_CURRENT_SOURCE_DIR}/live/target/aarch64-apple-ios/release/libzcblive.a)
+    if (NOT EXISTS ${ZCB_RUST_LIB})
+        message(FATAL_ERROR "Missing ${ZCB_RUST_LIB}. Build the Rust library first.")
+    endif()
+    set_target_properties(zcblive_rust PROPERTIES IMPORTED_LOCATION ${ZCB_RUST_LIB})
+    target_link_libraries(${PROJECT_NAME} zcblive_rust
+        "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox"
+        "-framework Security" "-framework OpenGLES" resolv c++)
 else()
     add_subdirectory(${CMAKE_SOURCE_DIR}/live)
 

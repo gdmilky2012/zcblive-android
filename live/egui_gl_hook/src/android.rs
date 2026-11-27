@@ -107,8 +107,30 @@ pub fn get_screen_size() -> Result<(u32, u32), Error> {
         .ok_or(Error::NotInit)
 }
 
+/// Resolves GL functions on iOS: the OpenGLES framework is already loaded by
+/// the game, every GL function is a normal exported symbol of it.
+#[cfg(target_os = "ios")]
+unsafe fn make_gl_loader() -> impl FnMut(&CStr) -> *const c_void {
+    let gles = libc::dlopen(
+        c"/System/Library/Frameworks/OpenGLES.framework/OpenGLES".as_ptr(),
+        libc::RTLD_NOW,
+    );
+    move |name: &CStr| unsafe {
+        let mut p = if gles.is_null() {
+            std::ptr::null_mut()
+        } else {
+            libc::dlsym(gles, name.as_ptr())
+        };
+        if p.is_null() {
+            p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        }
+        p as *const c_void
+    }
+}
+
 /// Resolves GL functions. `libGLESv2.so` / `libEGL.so` are already loaded by
 /// the game, `dlopen` just gives us a handle to them.
+#[cfg(target_os = "android")]
 unsafe fn make_gl_loader() -> impl FnMut(&CStr) -> *const c_void {
     let gles = libc::dlopen(c"libGLESv2.so".as_ptr(), libc::RTLD_NOW);
     let egl = libc::dlopen(c"libEGL.so".as_ptr(), libc::RTLD_NOW);
