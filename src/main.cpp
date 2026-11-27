@@ -309,12 +309,14 @@ class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
 
     // The phone keyboard asks for the current text of the field when it opens.
     // Without this it starts empty, so Backspace does nothing on old text.
+#ifdef GEODE_IS_ANDROID
     const char* getContentText() {
         if (zcblive_android_wants_keyboard()) {
             return zcblive_android_content_text();
         }
         return CCIMEDispatcher::getContentText();
     }
+#endif // on iOS this function is inline in the bindings and cannot be hooked
 
     void dispatchDeleteBackward() {
         if (zcblive_android_wants_keyboard()) {
