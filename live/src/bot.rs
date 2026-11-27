@@ -1168,6 +1168,23 @@ impl Bot {
         }
     }
 
+    /// Called by the keybinds set in the Geode mod settings (Android).
+    /// `which`: 0 = menu, 1 = clickbot, 2 = noise.
+    pub fn toggle_from_key(&mut self, which: u8) {
+        match which {
+            0 => self.conf.hidden = !self.conf.hidden,
+            1 => {
+                self.conf.enabled = !self.conf.enabled;
+                self.open_clickbot_toggle_toast();
+            }
+            2 => {
+                self.conf.play_noise = !self.conf.play_noise;
+                self.play_noise();
+            }
+            _ => {}
+        }
+    }
+
     fn open_clickbot_toggle_toast(&self) {
         self.toasts.lock().add(Toast::info(if self.conf.enabled {
             "Enabled clickbot"
@@ -1265,7 +1282,6 @@ impl Bot {
             if crate::android_ui::show_menu_button(ctx, &mut self.conf.button_pos) {
                 self.conf.hidden = !self.conf.hidden;
             }
-            crate::android_ui::show_keyboard_bar(ctx);
         }
 
         // dialog on first launch

@@ -51,6 +51,10 @@ struct EguiState {
     /// when the UI has to be run again even without input (`None` = never)
     run_at: Option<Instant>,
     last_size: (u32, u32),
+    /// text of the focused text field (NUL terminated), the C++ side hands it
+    /// to the phone keyboard when it opens, so that Backspace works on text
+    /// that was typed earlier
+    focused_text: std::ffi::CString,
 }
 
 static mut STATE: Option<EguiState> = None;
@@ -163,6 +167,7 @@ pub unsafe fn init() -> Result<(), Error> {
         has_cached: false,
         run_at: None,
         last_size: (0, 0),
+        focused_text: std::ffi::CString::default(),
     });
     Ok(())
 }
@@ -194,6 +199,45 @@ pub fn wants_keyboard() -> bool {
         .as_ref()
         .map(|s| s.wants_keyboard)
         .unwrap_or(false)
+}
+
+/// Text currently inside of the focused text field (NUL terminated, valid until
+/// the next UI run). Empty when nothing is focused or it could not be found.
+pub fn focused_text_ptr() -> *const std::ffi::c_char {
+    match unsafe { STATE.as_ref() } {
+        Some(s) => s.focused_text.as_ptr(),
+        None => c"".as_ptr(),
+    }
+}
+
+/// Finds the text of the focused text field: it is the text painted inside of
+/// the rectangle egui reported for the IME. Placeholder (hint) text is skipped.
+fn find_focused_text(
+    ctx: &egui::Context,
+    shapes: &[egui::epaint::ClippedShape],
+    ime_rect: Rect,
+) -> String {
+    let weak = ctx.style().visuals.weak_text_color();
+    let area = ime_rect.expand(2.0);
+    for clipped in shapes {
+        if let egui::epaint::Shape::Text(t) = &clipped.shape {
+            let bounds = egui::epaint::Shape::Text(t.clone()).visual_bounding_rect();
+            if !area.intersects(bounds) {
+                continue;
+            }
+            let is_hint = t.override_text_color == Some(weak)
+                || t.galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(false, |sec| sec.format.color == weak);
+            if is_hint {
+                continue;
+            }
+            return t.galley.text().to_string();
+        }
+    }
+    String::new()
 }
 
 /// Text typed on the soft keyboard. A `\n` is the "done"/enter key.
@@ -369,6 +413,15 @@ pub unsafe fn paint(
 
         for (id, image_delta) in textures_delta.set {
             state.painter.set_texture(id, &image_delta);
+        }
+
+        // remember the text of the focused field (see `focused_text_ptr`)
+        if state.egui_ctx.wants_keyboard_input() {
+            let text = match platform_output.ime {
+                Some(ime) => find_focused_text(&state.egui_ctx, &shapes, ime.rect),
+                None => String::new(),
+            };
+            state.focused_text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
         }
 
         state.cached = state.egui_ctx.tessellate(shapes, pixels_per_point);

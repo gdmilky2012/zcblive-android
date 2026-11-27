@@ -340,9 +340,12 @@ unsafe extern "C" fn zcblive_uninitialize() {
 
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_action(button: u8, player2: bool, push: bool) {
-        if !(1..=3).contains(&button) {
+    // newer game versions have more button values than jump/left/right (the
+    // platformer pause sends value 5, for example): ignore them instead of
+    // panicking, a panic disables the whole mod until the game is restarted
+    if !(1..=3).contains(&button) {
         return;
-        }
+    }
     guard((), || BOT.on_action(Button::from_u8(button), player2, push));
 }
 
@@ -395,6 +398,12 @@ unsafe extern "C" fn zcblive_do_use_alternate_hook() -> bool {
 #[no_mangle]
 unsafe extern "C" fn zcblive_on_update(dt: f32) {
     guard((), || BOT.on_update(dt));
+}
+
+/// Keybind from the mod settings: 0 = toggle menu, 1 = toggle clickbot, 2 = toggle noise.
+#[no_mangle]
+unsafe extern "C" fn zcblive_toggle(which: u8) {
+    guard((), || BOT.toggle_from_key(which));
 }
 
 #[repr(C)]
@@ -506,6 +515,13 @@ mod android_entry {
     #[no_mangle]
     unsafe extern "C" fn zcblive_android_wants_keyboard() -> bool {
         UI_VISIBLE.load(Ordering::Relaxed) && egui_gl_hook::wants_keyboard()
+    }
+
+    /// Text of the focused text field of the UI (NUL terminated, valid until the
+    /// next UI run). The phone keyboard is filled with it when it opens.
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_content_text() -> *const std::ffi::c_char {
+        egui_gl_hook::focused_text_ptr()
     }
 
     /// UTF-8, NUL terminated text typed on the soft keyboard ("\n" = enter).

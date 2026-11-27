@@ -13,5 +13,25 @@
     "info": "Report any bugs/suggestions in the Discord server.",
     "url": "https://discord.gg/BRVVVzxESu"
   },
-  "tags": ["music", "utility", "cheat"]
+  "tags": ["music", "utility", "cheat"],
+  "settings": {
+    "toggle-menu-key": {
+      "type": "keybind",
+      "name": "Toggle menu",
+      "description": "Opens or closes the ZCB Live menu (physical or bluetooth keyboard).",
+      "default": ["1"]
+    },
+    "toggle-bot-key": {
+      "type": "keybind",
+      "name": "Toggle clickbot",
+      "description": "Turns the clickbot on or off.",
+      "default": ["2"]
+    },
+    "toggle-noise-key": {
+      "type": "keybind",
+      "name": "Toggle noise",
+      "description": "Turns the background noise on or off.",
+      "default": ["Shift+N"]
+    }
+  }
 }

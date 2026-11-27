@@ -11,6 +11,8 @@
 #include <Geode/modify/CCIMEDispatcher.hpp>
 #include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/utils/web.hpp>
+#include <Geode/loader/GameEvent.hpp>
+#include <Geode/loader/SettingV3.hpp>
 #include <GLES2/gl2.h>
 #include <vector>
 #endif
@@ -77,6 +79,8 @@ void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
 bool zcblive_android_wants_keyboard();
+void zcblive_toggle(uint8_t which);
+const char* zcblive_android_content_text();
 void zcblive_android_text(const char* text);
 void zcblive_android_backspace();
 void zcblive_android_set_fmod_system(void* system);
@@ -299,6 +303,15 @@ class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
         CCIMEDispatcher::dispatchInsertText(text, len, type);
     }
 
+    // The phone keyboard asks for the current text of the field when it opens.
+    // Without this it starts empty, so Backspace does nothing on old text.
+    const char* getContentText() {
+        if (zcblive_android_wants_keyboard()) {
+            return zcblive_android_content_text();
+        }
+        return CCIMEDispatcher::getContentText();
+    }
+
     void dispatchDeleteBackward() {
         if (zcblive_android_wants_keyboard()) {
             zcblive_android_backspace();
@@ -481,3 +494,18 @@ class $modify(LevelEditorLayer) {
 	}
 };
 // clang-format on
+
+#ifdef GEODE_IS_ANDROID
+// Keybinds from the mod settings (physical / bluetooth keyboard).
+$on_game(Loaded) {
+    listenForKeybindSettingPresses("toggle-menu-key", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) zcblive_toggle(0);
+    });
+    listenForKeybindSettingPresses("toggle-bot-key", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) zcblive_toggle(1);
+    });
+    listenForKeybindSettingPresses("toggle-noise-key", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) zcblive_toggle(2);
+    });
+}
+#endif
