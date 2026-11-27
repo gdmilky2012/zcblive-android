@@ -298,7 +298,7 @@ class $modify(ZCBDirector, CCDirector) {
             if (!diag) {
                 diag = CCLabelBMFont::create("ZCB: starting", "chatFont.fnt");
                 diag->setAnchorPoint({0.f, 1.f});
-                diag->setScale(0.5f);
+                diag->setScale(0.45f);
                 diag->setOpacity(200);
                 diag->setZOrder(100000);
                 diag->retain();
@@ -309,7 +309,12 @@ class $modify(ZCBDirector, CCDirector) {
                 zcblive_status(st, sizeof(st));
                 auto win = CCDirector::get()->getWinSize();
                 diag->setPosition({4.f, win.height - 2.f});
-                diag->setString(fmt::format("ZCB hook ok | show={} | {}", show ? 1 : 0, st).c_str());
+                GLint fbo = -1, vp[4] = {0, 0, 0, 0};
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+                glGetIntegerv(GL_VIEWPORT, vp);
+                auto fs = CCEGLView::get()->getFrameSize();
+                diag->setString(fmt::format("ZCB show={} | {}\nfbo={} vp={},{},{},{} frame={}x{}", show ? 1 : 0, st, fbo,
+                                            vp[0], vp[1], vp[2], vp[3], (int)fs.width, (int)fs.height).c_str());
             }
         }
 #endif
@@ -318,6 +323,28 @@ class $modify(ZCBDirector, CCDirector) {
         if (show) {
             auto frame = CCEGLView::get()->getFrameSize();
             GLStateBackup backup;
+#ifdef GEODE_IS_IOS
+            // test square: shows whether anything drawn at this point of the frame
+            // reaches the screen at all
+            {
+                GLint vp[4] = {0, 0, 0, 0};
+                glGetIntegerv(GL_VIEWPORT, vp);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(vp[0] + 20, vp[1] + 20, 120, 120);
+                glClearColor(1.f, 0.f, 1.f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glScissor(backup.scissor[0], backup.scissor[1], backup.scissor[2], backup.scissor[3]);
+            }
+            // draw in the units of the real viewport (the frame size may be in points)
+            {
+                GLint vp[4] = {0, 0, 0, 0};
+                glGetIntegerv(GL_VIEWPORT, vp);
+                if (vp[2] > 0 && vp[3] > 0) {
+                    frame.width = vp[2];
+                    frame.height = vp[3];
+                }
+            }
+#endif
             zcblive_android_render(static_cast<uint32_t>(frame.width),
                                    static_cast<uint32_t>(frame.height));
         } else {
