@@ -152,7 +152,12 @@ pub unsafe fn init() -> Result<(), Error> {
     let painter = egui_glow::Painter::new(gl, "", None)?;
 
     STATE = Some(EguiState {
-        egui_ctx: egui::Context::default(),
+        egui_ctx: {
+            let ctx = egui::Context::default();
+            // dragging on a label must scroll, not select text (there is no copy/paste here)
+            ctx.style_mut(|s| s.interaction.selectable_labels = false);
+            ctx
+        },
         painter,
         touches: Vec::new(),
         primary_touch: None,
@@ -216,8 +221,10 @@ fn find_focused_text(
     ctx: &egui::Context,
     shapes: &[egui::epaint::ClippedShape],
     ime_rect: Rect,
+    cursor_rect: Rect,
 ) -> String {
     let weak = ctx.style().visuals.weak_text_color();
+    let normal = ctx.style().visuals.text_color();
     let area = ime_rect.expand(2.0);
     for clipped in shapes {
         if let egui::epaint::Shape::Text(t) = &clipped.shape {
@@ -225,12 +232,17 @@ fn find_focused_text(
             if !area.intersects(bounds) {
                 continue;
             }
+            // placeholder text: painted in a dimmer colour than normal text, or
+            // (when the field is empty) the cursor sits at the very start of it
+            let dim = |c: egui::Color32| c != egui::Color32::PLACEHOLDER && c != normal;
             let is_hint = t.override_text_color == Some(weak)
+                || t.override_text_color.map_or(false, dim)
                 || t.galley
                     .job
                     .sections
                     .first()
-                    .map_or(false, |sec| sec.format.color == weak);
+                    .map_or(false, |sec| sec.format.color == weak || dim(sec.format.color))
+                || ((cursor_rect.min.x - bounds.min.x).abs() < 3.0 && bounds.width() > 12.0);
             if is_hint {
                 continue;
             }
@@ -418,7 +430,7 @@ pub unsafe fn paint(
         // remember the text of the focused field (see `focused_text_ptr`)
         if state.egui_ctx.wants_keyboard_input() {
             let text = match platform_output.ime {
-                Some(ime) => find_focused_text(&state.egui_ctx, &shapes, ime.rect),
+                Some(ime) => find_focused_text(&state.egui_ctx, &shapes, ime.rect, ime.cursor_rect),
                 None => String::new(),
             };
             state.focused_text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();

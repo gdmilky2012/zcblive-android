@@ -1355,6 +1355,7 @@ impl Bot {
         // remove tooltip delay
         ctx.style_mut(|s| {
             s.interaction.tooltip_delay = 0.0;
+            s.interaction.selectable_labels = false;
             let shadow = Shadow {
                 offset: [6.0, 8.0].into(),
                 blur: 32.0,
