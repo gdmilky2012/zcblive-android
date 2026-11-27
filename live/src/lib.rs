@@ -458,6 +458,29 @@ mod android_entry {
     static UI_VISIBLE: AtomicBool = AtomicBool::new(false);
     static WAS_VISIBLE: AtomicBool = AtomicBool::new(false);
     static GL_INIT_FAILED: AtomicBool = AtomicBool::new(false);
+    /// short status text for the on-screen diagnostics of the iOS build
+    static STATUS: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+    static PAINTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static PAINT_ERRS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// Writes a NUL terminated one line status into `buf`.
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_status(buf: *mut std::ffi::c_char, cap: usize) {
+        if buf.is_null() || cap == 0 {
+            return;
+        }
+        let msg = format!(
+            "gl={} paints={} errs={} {}",
+            if egui_gl_hook::is_init() { "ok" } else if GL_INIT_FAILED.load(Ordering::Relaxed) { "FAILED" } else { "wait" },
+            PAINTS.load(Ordering::Relaxed),
+            PAINT_ERRS.load(Ordering::Relaxed),
+            STATUS.lock()
+        );
+        let bytes = msg.as_bytes();
+        let n = bytes.len().min(cap - 1);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+        *buf.add(n) = 0;
+    }
 
     #[no_mangle]
     unsafe extern "C" fn zcblive_android_set_ui_visible(visible: bool) {
@@ -481,6 +504,7 @@ mod android_entry {
             }
             if let Err(e) = egui_gl_hook::init() {
                 log::error!("failed to initialize egui: {e}");
+                *STATUS.lock() = format!("init: {e}");
                 GL_INIT_FAILED.store(true, Ordering::Relaxed);
                 return;
             }
@@ -495,7 +519,14 @@ mod android_entry {
                     BOT.draw_ui(ctx);
                 }),
             )
-            .map_err(|e| log::error!("paint() failed: {e}"));
+            .map(|_| {
+                PAINTS.fetch_add(1, Ordering::Relaxed);
+            })
+            .map_err(|e| {
+                log::error!("paint() failed: {e}");
+                PAINT_ERRS.fetch_add(1, Ordering::Relaxed);
+                *STATUS.lock() = format!("paint: {e}");
+            });
         });
     }
 

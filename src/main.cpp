@@ -5,6 +5,9 @@
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#ifdef GEODE_IS_IOS
+#include <Geode/ui/OverlayManager.hpp>
+#endif
 
 #if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 #include <Geode/modify/CCDirector.hpp>
@@ -111,6 +114,7 @@ void zcblive_on_wgl_swap_buffers(HDC hdc);
 
 #if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
 void zcblive_android_set_ui_visible(bool visible);
+void zcblive_status(char* buf, size_t cap);
 void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
@@ -285,6 +289,30 @@ class $modify(ZCBDirector, CCDirector) {
         CCDirector::drawScene();
 
         bool show = shouldShowUI();
+#ifdef GEODE_IS_IOS
+        // iOS diagnostics: a small line of text in the corner, so it is visible
+        // that the hook runs and what the UI is doing (no log files on iOS).
+        {
+            static CCLabelBMFont* diag = nullptr;
+            static int diagFrames = 0;
+            if (!diag) {
+                diag = CCLabelBMFont::create("ZCB: starting", "chatFont.fnt");
+                diag->setAnchorPoint({0.f, 1.f});
+                diag->setScale(0.5f);
+                diag->setOpacity(200);
+                diag->setZOrder(100000);
+                diag->retain();
+                OverlayManager::get()->addChild(diag);
+            }
+            if (diagFrames++ % 20 == 0) {
+                char st[256];
+                zcblive_status(st, sizeof(st));
+                auto win = CCDirector::get()->getWinSize();
+                diag->setPosition({4.f, win.height - 2.f});
+                diag->setString(fmt::format("ZCB hook ok | show={} | {}", show ? 1 : 0, st).c_str());
+            }
+        }
+#endif
         zcblive_android_set_ui_visible(show);
 
         if (show) {
