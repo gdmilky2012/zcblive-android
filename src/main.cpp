@@ -283,12 +283,71 @@ struct GLStateBackup {
     }
 };
 
+#ifdef GEODE_IS_IOS
+static bool g_showUI = false;
+#endif
+
+// Draws the UI over the current framebuffer.
+static void zcbDrawUI(bool show) {
+    zcblive_android_set_ui_visible(show);
+
+    if (show) {
+        auto frame = CCEGLView::get()->getFrameSize();
+        GLStateBackup backup;
+#ifdef GEODE_IS_IOS
+        // test square: shows whether anything drawn at this point of the frame
+        // reaches the screen at all
+        {
+            GLint vp[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(vp[0] + 20, vp[1] + 20, 120, 120);
+            glClearColor(1.f, 0.f, 1.f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glScissor(backup.scissor[0], backup.scissor[1], backup.scissor[2], backup.scissor[3]);
+        }
+        // draw in the units of the real viewport (the frame size may be in points)
+        {
+            GLint vp[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            if (vp[2] > 0 && vp[3] > 0) {
+                frame.width = vp[2];
+                frame.height = vp[3];
+            }
+        }
+#endif
+        zcblive_android_render(static_cast<uint32_t>(frame.width),
+                               static_cast<uint32_t>(frame.height));
+    } else {
+        // lets the Rust side drop pending input
+        zcblive_android_render(0, 0);
+    }
+}
+
+#ifdef GEODE_IS_IOS
+// clang-format off
+class $modify(ZCBSwapBuffers, CCEGLView) {
+    void swapBuffers() {
+        zcbDrawUI(g_showUI);
+        CCEGLView::swapBuffers();
+    }
+};
+// clang-format on
+#endif
+
 // clang-format off
 class $modify(ZCBDirector, CCDirector) {
     void drawScene() {
+#ifdef GEODE_IS_IOS
+        // On iOS cocos2d-x presents the frame inside of drawScene (swapBuffers),
+        // so the UI has to be drawn right before that: see ZCBSwapBuffers below.
+        g_showUI = shouldShowUI();
         CCDirector::drawScene();
-
+        bool show = g_showUI;
+#else
+        CCDirector::drawScene();
         bool show = shouldShowUI();
+#endif
 #ifdef GEODE_IS_IOS
         // iOS diagnostics: a small line of text in the corner, so it is visible
         // that the hook runs and what the UI is doing (no log files on iOS).
@@ -318,39 +377,9 @@ class $modify(ZCBDirector, CCDirector) {
             }
         }
 #endif
-        zcblive_android_set_ui_visible(show);
-
-        if (show) {
-            auto frame = CCEGLView::get()->getFrameSize();
-            GLStateBackup backup;
-#ifdef GEODE_IS_IOS
-            // test square: shows whether anything drawn at this point of the frame
-            // reaches the screen at all
-            {
-                GLint vp[4] = {0, 0, 0, 0};
-                glGetIntegerv(GL_VIEWPORT, vp);
-                glEnable(GL_SCISSOR_TEST);
-                glScissor(vp[0] + 20, vp[1] + 20, 120, 120);
-                glClearColor(1.f, 0.f, 1.f, 1.f);
-                glClear(GL_COLOR_BUFFER_BIT);
-                glScissor(backup.scissor[0], backup.scissor[1], backup.scissor[2], backup.scissor[3]);
-            }
-            // draw in the units of the real viewport (the frame size may be in points)
-            {
-                GLint vp[4] = {0, 0, 0, 0};
-                glGetIntegerv(GL_VIEWPORT, vp);
-                if (vp[2] > 0 && vp[3] > 0) {
-                    frame.width = vp[2];
-                    frame.height = vp[3];
-                }
-            }
+#ifndef GEODE_IS_IOS
+        zcbDrawUI(show);
 #endif
-            zcblive_android_render(static_cast<uint32_t>(frame.width),
-                                   static_cast<uint32_t>(frame.height));
-        } else {
-            // lets the Rust side drop pending input
-            zcblive_android_render(0, 0);
-        }
 
         char url[1024];
         while (zcblive_android_take_open_url(url, sizeof(url))) {
@@ -417,12 +446,6 @@ class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
 // touches that start on top of the menu must not reach the game
 class $modify(ZCBTouchDispatcher, CCTouchDispatcher) {
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
-#ifdef GEODE_IS_IOS
-        // iOS: the UI is not visible yet, so it must not swallow the touches
-        // (otherwise no button of the game works). Re-enable once it is drawn.
-        CCTouchDispatcher::touches(touches, event, type);
-        return;
-#endif
         if (!touches || touches->count() == 0) {
             CCTouchDispatcher::touches(touches, event, type);
             return;
