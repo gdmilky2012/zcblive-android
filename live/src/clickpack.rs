@@ -34,6 +34,29 @@ pub struct Timings {
     pub soft: f64,
 }
 
+impl Timings {
+    /// Makes sure that `soft <= regular <= hard` and that all values are
+    /// finite and not negative. Anything else gives random click types.
+    pub fn sanitize(&mut self) {
+        let d = Timings::default();
+        if !self.hard.is_finite() || self.hard < 0.0 {
+            self.hard = d.hard;
+        }
+        if !self.regular.is_finite() || self.regular < 0.0 {
+            self.regular = d.regular;
+        }
+        if !self.soft.is_finite() || self.soft < 0.0 {
+            self.soft = d.soft;
+        }
+        if self.regular > self.hard {
+            self.regular = self.hard;
+        }
+        if self.soft > self.regular {
+            self.soft = self.regular;
+        }
+    }
+}
+
 impl Default for Timings {
     fn default() -> Self {
         Self {

@@ -540,7 +540,7 @@ impl Default for Bot {
             show_fmod_buffersize_warn: false,
             startup_buffer_size,
             is_in_level: false,
-            playlayer_time: 0.0,
+            playlayer_time: -1.0,
             clickpack: Clickpack::default(),
             first_launch_dialog_timeout: 3.0,
             level_start: now,
@@ -609,24 +609,45 @@ fn drag_value<Num: emath::Numeric>(
 ) -> egui::Response {
     let mut resp = None;
     help_text(ui, help, |ui| {
-        resp = Some(
-            ui.add(
-                DragValue::new(value)
-                    .clamp_range(clamp_range.clone())
-                    .speed(0.01),
-            ),
-        );
+        // Phone: no DragValue. With a finger, scrolling the menu over a DragValue
+        // changes its value (0.01 per pixel!) and typing into it does not work
+        // properly, which silently ruined the timings/volumes. Only a read-only
+        // number with -/+ buttons is shown.
+        #[cfg(mobile)]
+        {
+            resp = Some(ui.label(format!("{:.3}", value.to_f64())));
+        }
+        #[cfg(not(mobile))]
+        {
+            resp = Some(
+                ui.add(
+                    DragValue::new(value)
+                        .clamp_range(clamp_range.clone())
+                        .speed(0.01),
+                ),
+            );
+        }
         // Android: +/- buttons, a drag value is hard to hit exactly with a finger
         #[cfg(mobile)]
         {
             let lo = clamp_range.start().to_f64();
             let hi = clamp_range.end().to_f64();
+            // the step depends on the size of the value: soft timing is ~0.025,
+            // a fixed 0.05 step would more than triple it
+            let cur = value.to_f64().abs();
+            let step = if cur < 0.1 {
+                0.005
+            } else if cur < 1.0 {
+                0.01
+            } else {
+                0.05
+            };
             let mut delta = 0.0;
             if ui.button("-").clicked() {
-                delta = -0.05;
+                delta = -step;
             }
             if ui.button("+").clicked() {
-                delta = 0.05;
+                delta = step;
             }
             if delta != 0.0 {
                 let v = (value.to_f64() + delta).max(lo).min(hi);
@@ -1030,10 +1051,8 @@ impl Bot {
             return;
         }
 
-        let now = self.time();
-        if now == 0.0 {
-            return;
-        }
+        // never exactly 0 (a click at the very start of the level is still valid)
+        let now = self.time().max(1e-9);
         let prev_time =
             self.prev_times
                 .get_prev_time(button, player2, self.conf.decouple_platformer);
@@ -1045,7 +1064,9 @@ impl Bot {
             return;
         }
         let dt = (now - prev_time.time).abs();
-        let click_type = ClickType::from_time(push, dt, &self.conf.timings);
+        let mut timings = self.conf.timings.clone();
+        timings.sanitize();
+        let click_type = ClickType::from_time(push, dt, &timings);
         if self.conf.ignored_click_types.is_ignored(click_type) {
             return;
         }
@@ -1155,7 +1176,10 @@ impl Bot {
     #[inline]
     fn time(&self) -> f64 {
         #[cfg(feature = "geode")]
-        if self.playlayer_time != 0.0 && self.conf.use_ingame_time {
+        // `playlayer_time` is negative when there is no PlayLayer (editor, menus).
+        // The two time sources must never be mixed between two clicks, or the
+        // time between them is garbage and the click type (hard/soft/...) is random.
+        if self.playlayer_time >= 0.0 && self.conf.use_ingame_time {
             self.playlayer_time
         } else {
             self.level_start.elapsed().as_secs_f64()
@@ -1858,6 +1882,7 @@ impl Bot {
         ui.separator();
 
         ui.collapsing("Timings", |ui| {
+            self.conf.timings.sanitize();
             let timings_copy = self.conf.timings.clone();
             let timings = &mut self.conf.timings;
 

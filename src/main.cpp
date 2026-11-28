@@ -295,17 +295,6 @@ static void zcbDrawUI(bool show) {
         auto frame = CCEGLView::get()->getFrameSize();
         GLStateBackup backup;
 #ifdef GEODE_IS_IOS
-        // test square: shows whether anything drawn at this point of the frame
-        // reaches the screen at all
-        {
-            GLint vp[4] = {0, 0, 0, 0};
-            glGetIntegerv(GL_VIEWPORT, vp);
-            glEnable(GL_SCISSOR_TEST);
-            glScissor(vp[0] + 20, vp[1] + 20, 120, 120);
-            glClearColor(1.f, 0.f, 1.f, 1.f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glScissor(backup.scissor[0], backup.scissor[1], backup.scissor[2], backup.scissor[3]);
-        }
         // draw in the units of the real viewport (the frame size may be in points)
         {
             GLint vp[4] = {0, 0, 0, 0};
@@ -347,35 +336,6 @@ class $modify(ZCBDirector, CCDirector) {
 #else
         CCDirector::drawScene();
         bool show = shouldShowUI();
-#endif
-#ifdef GEODE_IS_IOS
-        // iOS diagnostics: a small line of text in the corner, so it is visible
-        // that the hook runs and what the UI is doing (no log files on iOS).
-        {
-            static CCLabelBMFont* diag = nullptr;
-            static int diagFrames = 0;
-            if (!diag) {
-                diag = CCLabelBMFont::create("ZCB: starting", "chatFont.fnt");
-                diag->setAnchorPoint({0.f, 1.f});
-                diag->setScale(0.45f);
-                diag->setOpacity(200);
-                diag->setZOrder(100000);
-                diag->retain();
-                OverlayManager::get()->addChild(diag);
-            }
-            if (diagFrames++ % 20 == 0) {
-                char st[256];
-                zcblive_status(st, sizeof(st));
-                auto win = CCDirector::get()->getWinSize();
-                diag->setPosition({4.f, win.height - 2.f});
-                GLint fbo = -1, vp[4] = {0, 0, 0, 0};
-                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
-                glGetIntegerv(GL_VIEWPORT, vp);
-                auto fs = CCEGLView::get()->getFrameSize();
-                diag->setString(fmt::format("ZCB show={} | {}\nfbo={} vp={},{},{},{} frame={}x{}", show ? 1 : 0, st, fbo,
-                                            vp[0], vp[1], vp[2], vp[3], (int)fs.width, (int)fs.height).c_str());
-            }
-        }
 #endif
 #ifndef GEODE_IS_IOS
         zcbDrawUI(show);
@@ -506,10 +466,17 @@ template <class R, class T> inline R& from(T base, intptr_t offset) {
 
 inline double getTime() {
     auto playLayer = PlayLayer::get();
-    return playLayer ? playLayer->m_currentTime : 0.0;
+    // negative = no PlayLayer (editor): the Rust side then uses real time
+    return playLayer ? playLayer->m_currentTime : -1.0;
 }
 
 void handleAction(int button, bool player1, bool push, PlayLayer* playLayer) {
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
+    // The game releases/re-presses its buttons when it is paused or resumed.
+    // Those are not real clicks, so no sounds while a pause menu is open.
+    if (isGamePaused())
+        return;
+#endif
     zcblive_on_action(static_cast<uint8_t>(button),
                       !player1 && playLayer &&
                           (playLayer->m_levelSettings->m_twoPlayerMode ||
