@@ -417,6 +417,12 @@ class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
 // touches that start on top of the menu must not reach the game
 class $modify(ZCBTouchDispatcher, CCTouchDispatcher) {
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
+#ifdef GEODE_IS_IOS
+        // iOS: the UI is not visible yet, so it must not swallow the touches
+        // (otherwise no button of the game works). Re-enable once it is drawn.
+        CCTouchDispatcher::touches(touches, event, type);
+        return;
+#endif
         if (!touches || touches->count() == 0) {
             CCTouchDispatcher::touches(touches, event, type);
             return;
