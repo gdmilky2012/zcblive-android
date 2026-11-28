@@ -258,6 +258,34 @@ impl ToastVisibility {
     }
 }
 
+/// Number of preset slots per clickpack.
+pub const PRESET_SLOTS: usize = 5;
+
+/// The settings that are stored in a per-clickpack preset.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct PresetData {
+    pub pitch_enabled: bool,
+    pub pitch: Pitch,
+    pub timings: Timings,
+    pub volume_settings: VolumeSettings,
+    pub play_noise: bool,
+    pub noise_volume: f64,
+    pub click_speedhack: f64,
+    pub noise_speedhack: f64,
+    pub cut_sounds: bool,
+    pub cut_by_releases: bool,
+    pub use_ingame_time: bool,
+    ignored_click_types: IgnoredClickTypes,
+}
+
+/// A saved preset. `stamp` grows every time the preset is saved or used, the
+/// biggest one is the "latest" preset that is applied automatically.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Preset {
+    pub stamp: u64,
+    pub data: PresetData,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Config {
     pub pitch_enabled: bool,
@@ -326,6 +354,108 @@ pub struct Config {
     /// position of the floating menu button (Android)
     #[serde(default)]
     pub button_pos: Option<[f32; 2]>,
+    /// per-clickpack presets: clickpack name -> `PRESET_SLOTS` slots
+    #[serde(default)]
+    pub presets: std::collections::HashMap<String, Vec<Option<Preset>>>,
+    /// apply the latest preset of a clickpack when switching to it
+    #[serde(default = "true_value")]
+    pub auto_preset: bool,
+}
+
+impl Config {
+    pub fn preset_data(&self) -> PresetData {
+        PresetData {
+            pitch_enabled: self.pitch_enabled,
+            pitch: self.pitch.clone(),
+            timings: self.timings.clone(),
+            volume_settings: self.volume_settings.clone(),
+            play_noise: self.play_noise,
+            noise_volume: self.noise_volume,
+            click_speedhack: self.click_speedhack,
+            noise_speedhack: self.noise_speedhack,
+            cut_sounds: self.cut_sounds,
+            cut_by_releases: self.cut_by_releases,
+            use_ingame_time: self.use_ingame_time,
+            ignored_click_types: self.ignored_click_types.clone(),
+        }
+    }
+
+    pub fn apply_preset_data(&mut self, d: &PresetData) {
+        self.pitch_enabled = d.pitch_enabled;
+        self.pitch = d.pitch.clone();
+        self.timings = d.timings.clone();
+        self.volume_settings = d.volume_settings.clone();
+        self.play_noise = d.play_noise;
+        self.noise_volume = d.noise_volume;
+        self.click_speedhack = d.click_speedhack;
+        self.noise_speedhack = d.noise_speedhack;
+        self.cut_sounds = d.cut_sounds;
+        self.cut_by_releases = d.cut_by_releases;
+        self.use_ingame_time = d.use_ingame_time;
+        self.ignored_click_types = d.ignored_click_types.clone();
+    }
+
+    fn next_stamp(&self) -> u64 {
+        self.presets
+            .values()
+            .flatten()
+            .flatten()
+            .map(|p| p.stamp)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// Slots of a clickpack, always `PRESET_SLOTS` long.
+    pub fn preset_slots(&mut self, name: &str) -> &mut Vec<Option<Preset>> {
+        let slots = self.presets.entry(name.to_string()).or_default();
+        slots.resize(PRESET_SLOTS, None);
+        slots
+    }
+
+    /// Saves the current settings: into the first empty slot, or over the
+    /// oldest preset when all slots are used. Returns the slot index.
+    pub fn save_preset(&mut self, name: &str) -> usize {
+        let stamp = self.next_stamp();
+        let data = self.preset_data();
+        let slots = self.preset_slots(name);
+        let idx = slots.iter().position(|p| p.is_none()).unwrap_or_else(|| {
+            slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| p.as_ref().map_or(0, |p| p.stamp))
+                .map_or(0, |(i, _)| i)
+        });
+        slots[idx] = Some(Preset { stamp, data });
+        idx
+    }
+
+    /// Loads a slot (and marks it as the latest one).
+    pub fn load_preset(&mut self, name: &str, idx: usize) {
+        let stamp = self.next_stamp();
+        let data = {
+            let slots = self.preset_slots(name);
+            match slots.get_mut(idx).and_then(|p| p.as_mut()) {
+                Some(p) => {
+                    p.stamp = stamp;
+                    p.data.clone()
+                }
+                None => return,
+            }
+        };
+        self.apply_preset_data(&data);
+    }
+
+    /// Index of the most recent preset of a clickpack.
+    pub fn latest_preset(&self, name: &str) -> Option<usize> {
+        self.presets
+            .get(name)?
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| (i, p.stamp)))
+            .max_by_key(|(_, st)| *st)
+            .map(|(i, _)| i)
+    }
 }
 
 impl Config {
@@ -374,6 +504,8 @@ impl Default for Config {
             load_clickpack_for: LoadClickpackFor::All,
             decouple_platformer: false,
             show_ui_in_level: false,
+            presets: Default::default(),
+            auto_preset: true,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -492,6 +624,8 @@ pub struct Bot {
     pub clickpacks: Vec<String>,
     /// text of the search bar above the list of saved clickpacks
     pub clickpack_search: String,
+    /// clickpack whose preset was already applied
+    pub preset_clickpack: String,
     pub last_clickpack_reload: Instant,
     pub system: FmodSystem,
     /// false when `system` is the game's own FMOD system (Android): then we must
@@ -537,6 +671,7 @@ impl Default for Bot {
             noise_sound: None,
             clickpacks: vec![],
             clickpack_search: String::new(),
+            preset_clickpack: String::new(),
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
             owns_fmod: true,
@@ -1327,6 +1462,26 @@ impl Bot {
         // timers (autosave, clickpack reload, toasts) still tick a few times a second
         ctx.request_repaint_after(Duration::from_millis(500));
 
+        // switched to another clickpack: apply its latest preset
+        if self.clickpack.name != self.preset_clickpack && !self.is_loading_clickpack() {
+            // (not at startup: then the saved settings stay as they are)
+            let switched = !self.preset_clickpack.is_empty();
+            self.preset_clickpack = self.clickpack.name.clone();
+            if self.conf.auto_preset && !self.clickpack.name.is_empty() {
+                let name = self.clickpack.name.clone();
+                if let Some(idx) = self.conf.latest_preset(&name) {
+                    self.conf.load_preset(&name, idx);
+                    self.toasts
+                        .lock()
+                        .add(Toast::info(format!("Loaded Preset {} for {name}", idx + 1)));
+                } else if switched {
+                    // no preset for this clickpack: back to the normal settings
+                    let defaults = Config::default().preset_data();
+                    self.conf.apply_preset_data(&defaults);
+                }
+            }
+        }
+
         // autosave config
         if self.conf != self.prev_conf && self.last_conf_save.elapsed() > Duration::from_secs(5) {
             self.last_conf_save = Instant::now();
@@ -1614,6 +1769,12 @@ impl Bot {
                 "Automatically save configuration changes every 5 seconds.\n\
                 If this is disabled, the config will still be saved on graceful exit",
                 |ui| ui.checkbox(&mut self.conf.autosave_config, "Auto-save config"),
+            );
+            help_text(
+                ui,
+                "Remember settings per clickpack. Save presets under the clickpack list;\n\
+                the most recent preset of a clickpack is applied when you switch to it",
+                |ui| ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets"),
             );
             #[cfg(mobile)]
             help_text(
@@ -2299,12 +2460,66 @@ impl Bot {
         list
     }
 
+    /// Preset buttons of the loaded clickpack.
+    fn show_presets(&mut self, ui: &mut egui::Ui) {
+        if !self.conf.auto_preset || self.clickpack.name.is_empty() {
+            return;
+        }
+        let name = self.clickpack.name.clone();
+        let slots = self.conf.preset_slots(&name).clone();
+        let latest = self.conf.latest_preset(&name);
+        let mut load = None;
+        let mut delete = None;
+        let mut save = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Presets:");
+            for (i, slot) in slots.iter().enumerate() {
+                if slot.is_none() {
+                    continue;
+                }
+                if ui
+                    .selectable_label(latest == Some(i), format!("Preset {}", i + 1))
+                    .on_hover_text("Load this preset")
+                    .clicked()
+                {
+                    load = Some(i);
+                }
+                if ui.small_button("🗙").on_hover_text("Delete this preset").clicked() {
+                    delete = Some(i);
+                }
+            }
+            let full = slots.iter().all(|s| s.is_some());
+            let label = if full { "Save (replace oldest)" } else { "+ Save preset" };
+            if ui
+                .button(label)
+                .on_hover_text(format!(
+                    "Save the current settings for this clickpack ({PRESET_SLOTS} slots)"
+                ))
+                .clicked()
+            {
+                save = true;
+            }
+        });
+        if let Some(i) = load {
+            self.conf.load_preset(&name, i);
+        }
+        if let Some(i) = delete {
+            self.conf.preset_slots(&name)[i] = None;
+        }
+        if save {
+            let i = self.conf.save_preset(&name);
+            self.toasts
+                .lock()
+                .add(Toast::info(format!("Saved Preset {}", i + 1)));
+        }
+    }
+
     /// Search box for the saved clickpacks.
     fn clickpack_search_box(&mut self, ui: &mut egui::Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search saved clickpacks")
-                .desired_width(f32::INFINITY),
+                .desired_width(ui.available_width() * 0.7),
         );
         #[cfg(mobile)]
         if r.has_focus() {
@@ -2493,6 +2708,7 @@ impl Bot {
             if is_combobox {
                 self.clickpack_search_box(ui);
             }
+            self.show_presets(ui);
             if !self.clickpacks.is_empty() {
                 help_text(
                     ui,
