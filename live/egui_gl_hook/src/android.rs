@@ -63,6 +63,16 @@ static mut STATE: Option<EguiState> = None;
 /// inside of them are consumed, everything else goes to the game.
 static mut BLOCK_RECTS: Vec<Rect> = Vec::new();
 
+static TEXT_OVERRIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A text field that knows its own text reports it here while it has focus, so
+/// the phone keyboard always knows the real text (Backspace needs that).
+pub fn set_focused_text(text: &str) {
+    if let Ok(mut o) = TEXT_OVERRIDE.lock() {
+        *o = Some(text.to_string());
+    }
+}
+
 /// Call at the start of every UI frame.
 pub fn clear_block_rects() {
     unsafe { BLOCK_RECTS.clear() }
@@ -451,9 +461,13 @@ pub unsafe fn paint(
 
         // remember the text of the focused field (see `focused_text_ptr`)
         if state.egui_ctx.wants_keyboard_input() {
-            let text = match platform_output.ime {
-                Some(ime) => find_focused_text(&state.egui_ctx, &shapes, ime.rect, ime.cursor_rect),
-                None => String::new(),
+            let known = TEXT_OVERRIDE.lock().ok().and_then(|mut o| o.take());
+            let text = match (known, platform_output.ime) {
+                (Some(t), _) => t,
+                (None, Some(ime)) => {
+                    find_focused_text(&state.egui_ctx, &shapes, ime.rect, ime.cursor_rect)
+                }
+                (None, None) => String::new(),
             };
             state.focused_text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
         }

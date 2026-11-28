@@ -2270,26 +2270,61 @@ impl Bot {
         }
     }
 
+    /// All clickpacks, the ones closest to the search text first.
+    fn ordered_clickpacks(&self) -> Vec<String> {
+        let q = self.clickpack_search.trim().to_lowercase();
+        let mut list = self.clickpacks.clone();
+        if q.is_empty() {
+            return list;
+        }
+        let score = |name: &str| -> (u8, usize) {
+            let n = name.to_lowercase();
+            if n == q {
+                return (0, 0);
+            }
+            if n.starts_with(&q) {
+                return (1, n.len());
+            }
+            if let Some(pos) = n.find(&q) {
+                return (2, pos);
+            }
+            // letters of the search text appear in order
+            let mut it = n.chars();
+            if q.chars().all(|c| it.any(|x| x == c)) {
+                return (3, n.len());
+            }
+            (4, 0)
+        };
+        list.sort_by_key(|n| score(n)); // stable: alphabetical inside a group
+        list
+    }
+
+    /// Search box for the saved clickpacks.
+    fn clickpack_search_box(&mut self, ui: &mut egui::Ui) {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut self.clickpack_search)
+                .hint_text("Search saved clickpacks")
+                .desired_width(f32::INFINITY),
+        );
+        #[cfg(mobile)]
+        if r.has_focus() {
+            egui_gl_hook::set_focused_text(&self.clickpack_search);
+        }
+        #[cfg(not(mobile))]
+        let _ = r;
+    }
+
     fn select_clickpack_combobox(&mut self, ui: &mut egui::Ui, modal: Arc<Mutex<Modal>>) {
         let ellipsis = if self.clickpack.name.len() <= 14 {
             self.clickpack.name.clone()
         } else {
             format!("{:.14}…", self.clickpack.name)
         };
-        // the search box lives outside of the popup: a text field inside a
-        // popup loses focus on a short tap, which closes the soft keyboard
-        ui.add(
-            egui::TextEdit::singleline(&mut self.clickpack_search)
-                .hint_text("Search saved clickpacks"),
-        );
         egui::ComboBox::from_label("Select clickpack")
             .selected_text(ellipsis)
             .show_ui(ui, |ui| {
-                let query = self.clickpack_search.trim().to_lowercase();
-                for dirname in &self.clickpacks {
-                    if !query.is_empty() && !dirname.to_lowercase().contains(&query) {
-                        continue;
-                    }
+                let ordered = self.ordered_clickpacks();
+                for dirname in &ordered {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let load_for = self.conf.load_clickpack_for;
                     let path = utils::clickpack_dir(dirname);
@@ -2417,23 +2452,6 @@ impl Bot {
         }
 
         ui.add_enabled_ui(!is_loading_clickpack, |ui| {
-            if !self.clickpacks.is_empty() {
-                help_text(
-                    ui,
-                    &format!(
-                        "If there's no folders inside {0},\n\
-                        there will be an option to choose the clickpack manually",
-                        utils::clickpacks_label()
-                    ),
-                    |ui| {
-                        ui.label(format!(
-                            "Put clickpacks in {}",
-                            utils::clickpacks_label()
-                        ));
-                    },
-                );
-            }
-
             #[allow(unused_variables)]
             let show_open_folder = |ui: &mut egui::Ui| {
                 #[cfg(windows)]
@@ -2472,6 +2490,26 @@ impl Bot {
             if !is_combobox {
                 show_open_folder(ui);
             }
+            if is_combobox {
+                self.clickpack_search_box(ui);
+            }
+            if !self.clickpacks.is_empty() {
+                help_text(
+                    ui,
+                    &format!(
+                        "If there's no folders inside {0},\n\
+                        there will be an option to choose the clickpack manually",
+                        utils::clickpacks_label()
+                    ),
+                    |ui| {
+                        ui.label(format!(
+                            "Put clickpacks in {}",
+                            utils::clickpacks_label()
+                        ));
+                    },
+                );
+            }
+
         });
 
         if self.clickpack.num_sounds != 0 {
