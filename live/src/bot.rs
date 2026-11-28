@@ -626,6 +626,8 @@ pub struct Bot {
     pub clickpack_search: String,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
+    /// the settings of `preset_clickpack` came from a preset (no autosave then)
+    pub preset_applied: bool,
     pub last_clickpack_reload: Instant,
     pub system: FmodSystem,
     /// false when `system` is the game's own FMOD system (Android): then we must
@@ -672,6 +674,7 @@ impl Default for Bot {
             clickpacks: vec![],
             clickpack_search: String::new(),
             preset_clickpack: String::new(),
+            preset_applied: false,
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
             owns_fmod: true,
@@ -1466,11 +1469,34 @@ impl Bot {
         if self.clickpack.name != self.preset_clickpack && !self.is_loading_clickpack() {
             // (not at startup: then the saved settings stay as they are)
             let switched = !self.preset_clickpack.is_empty();
+            // leaving a clickpack whose settings were changed by hand (and
+            // never came from a preset): keep them as a preset automatically
+            if self.conf.auto_preset
+                && switched
+                && !self.preset_applied
+                && self.conf.preset_data() != Config::default().preset_data()
+            {
+                let old = self.preset_clickpack.clone();
+                let has_presets = self
+                    .conf
+                    .presets
+                    .get(&old)
+                    .map_or(false, |v| v.iter().any(|p| p.is_some()));
+                if !has_presets {
+                    let i = self.conf.save_preset(&old);
+                    self.toasts.lock().add(Toast::info(format!(
+                        "Auto-saved Preset {} for {old}",
+                        i + 1
+                    )));
+                }
+            }
             self.preset_clickpack = self.clickpack.name.clone();
+            self.preset_applied = false;
             if self.conf.auto_preset && !self.clickpack.name.is_empty() {
                 let name = self.clickpack.name.clone();
                 if let Some(idx) = self.conf.latest_preset(&name) {
                     self.conf.load_preset(&name, idx);
+                    self.preset_applied = true;
                     self.toasts
                         .lock()
                         .add(Toast::info(format!("Loaded Preset {} for {name}", idx + 1)));
@@ -2502,12 +2528,14 @@ impl Bot {
         });
         if let Some(i) = load {
             self.conf.load_preset(&name, i);
+            self.preset_applied = true;
         }
         if let Some(i) = delete {
             self.conf.preset_slots(&name)[i] = None;
         }
         if save {
             let i = self.conf.save_preset(&name);
+            self.preset_applied = true;
             self.toasts
                 .lock()
                 .add(Toast::info(format!("Saved Preset {}", i + 1)));
