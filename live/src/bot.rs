@@ -2276,14 +2276,15 @@ impl Bot {
         } else {
             format!("{:.14}…", self.clickpack.name)
         };
+        // the search box lives outside of the popup: a text field inside a
+        // popup loses focus on a short tap, which closes the soft keyboard
+        ui.add(
+            egui::TextEdit::singleline(&mut self.clickpack_search)
+                .hint_text("Search saved clickpacks"),
+        );
         egui::ComboBox::from_label("Select clickpack")
             .selected_text(ellipsis)
             .show_ui(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.clickpack_search)
-                        .hint_text("Search saved clickpacks")
-                        .desired_width(f32::INFINITY),
-                );
                 let query = self.clickpack_search.trim().to_lowercase();
                 for dirname in &self.clickpacks {
                     if !query.is_empty() && !dirname.to_lowercase().contains(&query) {
