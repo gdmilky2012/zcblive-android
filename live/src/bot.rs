@@ -300,6 +300,9 @@ pub struct Config {
     pub load_clickpack_for: LoadClickpackFor,
     #[serde(default = "bool::default")]
     pub decouple_platformer: bool,
+    /// phone: keep the ZCB Live button/menu visible while playing a level
+    #[serde(default = "bool::default")]
+    pub show_ui_in_level: bool,
     #[serde(default = "true_value")]
     pub autosave_config: bool,
     #[serde(default = "death_release_delay_default")]
@@ -370,6 +373,7 @@ impl Default for Config {
             noise_speedhack: 1.0,
             load_clickpack_for: LoadClickpackFor::All,
             decouple_platformer: false,
+            show_ui_in_level: false,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -600,6 +604,43 @@ fn show_error_dialog(modal: Arc<Mutex<Modal>>, title: &str, body: &str) {
         .open();
 }
 
+/// A button that fires once when pressed and then repeats while it is held down.
+#[cfg(mobile)]
+fn repeat_button(ui: &mut egui::Ui, text: &str) -> bool {
+    let resp = ui.button(text);
+    let id_start = resp.id.with("hold_start");
+    let id_last = resp.id.with("hold_last");
+    let now = ui.input(|i| i.time);
+    if resp.is_pointer_button_down_on() {
+        let start = ui.memory(|m| m.data.get_temp::<f64>(id_start));
+        match start {
+            None => {
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(id_start, now);
+                    m.data.insert_temp(id_last, now);
+                });
+                ui.ctx().request_repaint();
+                return true;
+            }
+            Some(start) => {
+                let last = ui.memory(|m| m.data.get_temp::<f64>(id_last)).unwrap_or(now);
+                ui.ctx().request_repaint();
+                // wait a bit, then repeat quickly
+                if now - start > 0.4 && now - last > 0.06 {
+                    ui.memory_mut(|m| m.data.insert_temp(id_last, now));
+                    return true;
+                }
+            }
+        }
+    } else {
+        ui.memory_mut(|m| {
+            m.data.remove::<f64>(id_start);
+            m.data.remove::<f64>(id_last);
+        });
+    }
+    false
+}
+
 fn drag_value<Num: emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut Num,
@@ -609,25 +650,15 @@ fn drag_value<Num: emath::Numeric>(
 ) -> egui::Response {
     let mut resp = None;
     help_text(ui, help, |ui| {
-        // Phone: no DragValue. With a finger, scrolling the menu over a DragValue
-        // changes its value (0.01 per pixel!) and typing into it does not work
-        // properly, which silently ruined the timings/volumes. Only a read-only
-        // number with -/+ buttons is shown.
-        #[cfg(mobile)]
-        {
-            resp = Some(ui.label(format!("{:.3}", value.to_f64())));
-        }
-        #[cfg(not(mobile))]
-        {
-            resp = Some(
-                ui.add(
-                    DragValue::new(value)
-                        .clamp_range(clamp_range.clone())
-                        .speed(0.01),
-                ),
-            );
-        }
-        // Android: +/- buttons, a drag value is hard to hit exactly with a finger
+        resp = Some(
+            ui.add(
+                DragValue::new(value)
+                    .clamp_range(clamp_range.clone())
+                    .speed(0.01),
+            ),
+        );
+        // Android: +/- buttons (hold them to keep changing the value), a drag
+        // value is hard to hit exactly with a finger
         #[cfg(mobile)]
         {
             let lo = clamp_range.start().to_f64();
@@ -643,10 +674,10 @@ fn drag_value<Num: emath::Numeric>(
                 0.05
             };
             let mut delta = 0.0;
-            if ui.button("-").clicked() {
+            if repeat_button(ui, "-") {
                 delta = -step;
             }
-            if ui.button("+").clicked() {
+            if repeat_button(ui, "+") {
                 delta = step;
             }
             if delta != 0.0 {
@@ -1248,6 +1279,9 @@ impl Bot {
                     .mark_downloaded(prev, path.to_path_buf(), false);
             }
         }
+        // alphabetical order (case-insensitive)
+        self.clickpacks
+            .sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
         Ok(())
     }
 
@@ -1568,6 +1602,13 @@ impl Bot {
                 "Automatically save configuration changes every 5 seconds.\n\
                 If this is disabled, the config will still be saved on graceful exit",
                 |ui| ui.checkbox(&mut self.conf.autosave_config, "Auto-save config"),
+            );
+            #[cfg(mobile)]
+            help_text(
+                ui,
+                "Keep the ZCB Live button and menu visible while you are playing a level.\n\
+                If this is disabled, they only show up in the menus and in the pause menu",
+                |ui| ui.checkbox(&mut self.conf.show_ui_in_level, "Show UI while playing"),
             );
 
             egui::ComboBox::from_label("Toast Visibility")

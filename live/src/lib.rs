@@ -400,6 +400,12 @@ unsafe extern "C" fn zcblive_on_update(dt: f32) {
     guard((), || BOT.on_update(dt));
 }
 
+/// Phone: whether the UI should also be shown while playing a level.
+#[no_mangle]
+unsafe extern "C" fn zcblive_show_ui_in_level() -> bool {
+    guard(false, || BOT.conf.show_ui_in_level)
+}
+
 /// Keybind from the mod settings: 0 = toggle menu, 1 = toggle clickbot, 2 = toggle noise.
 #[no_mangle]
 unsafe extern "C" fn zcblive_toggle(which: u8) {

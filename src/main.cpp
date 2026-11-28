@@ -120,6 +120,7 @@ bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
 bool zcblive_android_wants_keyboard();
 void zcblive_toggle(uint8_t which);
+bool zcblive_show_ui_in_level();
 const char* zcblive_android_content_text();
 void zcblive_android_text(const char* text);
 void zcblive_android_backspace();
@@ -208,7 +209,7 @@ static bool isGamePaused() {
 static bool shouldShowUI() {
     bool inLevel = PlayLayer::get() != nullptr ||
                    LevelEditorLayer::get() != nullptr;
-    return !inLevel || isGamePaused();
+    return !inLevel || isGamePaused() || zcblive_show_ui_in_level();
 }
 
 // cocos2d caches parts of the GL state (current program, bound texture,
