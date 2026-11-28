@@ -490,6 +490,8 @@ pub struct Bot {
     pub buffer_size_changed: bool,
     pub noise_sound: Option<SoundHandle>,
     pub clickpacks: Vec<String>,
+    /// text of the search bar above the list of saved clickpacks
+    pub clickpack_search: String,
     pub last_clickpack_reload: Instant,
     pub system: FmodSystem,
     /// false when `system` is the game's own FMOD system (Android): then we must
@@ -534,6 +536,7 @@ impl Default for Bot {
             buffer_size_changed: false,
             noise_sound: None,
             clickpacks: vec![],
+            clickpack_search: String::new(),
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
             owns_fmod: true,
@@ -605,16 +608,21 @@ fn show_error_dialog(modal: Arc<Mutex<Modal>>, title: &str, body: &str) {
 }
 
 /// A button that fires once when pressed and then repeats while it is held down.
+/// Once pressed it keeps going until the finger is lifted, even if the button
+/// moves away from under the finger (its row changes width when the number
+/// changes) or the finger slides off it.
 #[cfg(mobile)]
 fn repeat_button(ui: &mut egui::Ui, text: &str) -> bool {
     let resp = ui.button(text);
     let id_start = resp.id.with("hold_start");
     let id_last = resp.id.with("hold_last");
     let now = ui.input(|i| i.time);
-    if resp.is_pointer_button_down_on() {
-        let start = ui.memory(|m| m.data.get_temp::<f64>(id_start));
-        match start {
-            None => {
+    let down = ui.input(|i| i.pointer.primary_down());
+    let start = ui.memory(|m| m.data.get_temp::<f64>(id_start));
+
+    match start {
+        None => {
+            if resp.is_pointer_button_down_on() {
                 ui.memory_mut(|m| {
                     m.data.insert_temp(id_start, now);
                     m.data.insert_temp(id_last, now);
@@ -622,23 +630,27 @@ fn repeat_button(ui: &mut egui::Ui, text: &str) -> bool {
                 ui.ctx().request_repaint();
                 return true;
             }
-            Some(start) => {
-                let last = ui.memory(|m| m.data.get_temp::<f64>(id_last)).unwrap_or(now);
-                ui.ctx().request_repaint();
-                // wait a bit, then repeat quickly
-                if now - start > 0.4 && now - last > 0.06 {
-                    ui.memory_mut(|m| m.data.insert_temp(id_last, now));
-                    return true;
-                }
-            }
+            false
         }
-    } else {
-        ui.memory_mut(|m| {
-            m.data.remove::<f64>(id_start);
-            m.data.remove::<f64>(id_last);
-        });
+        Some(start) => {
+            if !down {
+                // finger lifted: stop
+                ui.memory_mut(|m| {
+                    m.data.remove::<f64>(id_start);
+                    m.data.remove::<f64>(id_last);
+                });
+                return false;
+            }
+            ui.ctx().request_repaint();
+            let last = ui.memory(|m| m.data.get_temp::<f64>(id_last)).unwrap_or(now);
+            // wait a bit, then repeat quickly
+            if now - start > 0.4 && now - last > 0.06 {
+                ui.memory_mut(|m| m.data.insert_temp(id_last, now));
+                return true;
+            }
+            false
+        }
     }
-    false
 }
 
 fn drag_value<Num: emath::Numeric>(
@@ -2267,7 +2279,16 @@ impl Bot {
         egui::ComboBox::from_label("Select clickpack")
             .selected_text(ellipsis)
             .show_ui(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.clickpack_search)
+                        .hint_text("Search saved clickpacks")
+                        .desired_width(f32::INFINITY),
+                );
+                let query = self.clickpack_search.trim().to_lowercase();
                 for dirname in &self.clickpacks {
+                    if !query.is_empty() && !dirname.to_lowercase().contains(&query) {
+                        continue;
+                    }
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let load_for = self.conf.load_clickpack_for;
                     let path = utils::clickpack_dir(dirname);
