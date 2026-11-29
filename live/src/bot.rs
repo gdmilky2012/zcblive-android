@@ -2562,7 +2562,7 @@ impl Bot {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search saved clickpacks")
-                .desired_width(ui.available_width() * 0.7),
+                .desired_width(ui.available_width() * 0.45),
         );
         #[cfg(mobile)]
         if r.has_focus() {
