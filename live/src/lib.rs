@@ -554,6 +554,11 @@ mod android_entry {
         UI_VISIBLE.load(Ordering::Relaxed) && egui_gl_hook::wants_keyboard()
     }
 
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_focus_serial() -> u32 {
+        egui_gl_hook::focus_serial()
+    }
+
     /// Text of the focused text field of the UI (NUL terminated, valid until the
     /// next UI run). The phone keyboard is filled with it when it opens.
     #[no_mangle]

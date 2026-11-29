@@ -119,6 +119,7 @@ void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
 bool zcblive_android_wants_keyboard();
+uint32_t zcblive_android_focus_serial();
 void zcblive_toggle(uint8_t which);
 bool zcblive_show_ui_in_level();
 const char* zcblive_android_content_text();
@@ -350,8 +351,17 @@ class $modify(ZCBDirector, CCDirector) {
         // open/close the soft keyboard when a text field of the UI gets/loses focus
         static bool keyboardOpen = false;
         bool wantKeyboard = show && zcblive_android_wants_keyboard();
-        if (wantKeyboard != keyboardOpen) {
+        static uint32_t lastFocusSerial = 0;
+        uint32_t focusSerial = zcblive_android_focus_serial();
+        if (wantKeyboard && keyboardOpen && focusSerial != lastFocusSerial) {
+            // another text field got the focus: close the keyboard now, it opens
+            // again on the next frame so it learns the text of the new field
+            lastFocusSerial = focusSerial;
+            keyboardOpen = false;
+            CCEGLView::get()->setIMEKeyboardState(false);
+        } else if (wantKeyboard != keyboardOpen) {
             keyboardOpen = wantKeyboard;
+            lastFocusSerial = focusSerial;
             CCEGLView::get()->setIMEKeyboardState(wantKeyboard);
         }
 

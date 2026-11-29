@@ -63,6 +63,15 @@ static mut STATE: Option<EguiState> = None;
 /// inside of them are consumed, everything else goes to the game.
 static mut BLOCK_RECTS: Vec<Rect> = Vec::new();
 
+static LAST_FOCUSED_ID: std::sync::Mutex<Option<egui::Id>> = std::sync::Mutex::new(None);
+static FOCUS_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Changes every time another text field gets the focus: the phone keyboard
+/// has to be reopened then so it learns the text of the new field.
+pub fn focus_serial() -> u32 {
+    FOCUS_SERIAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static TEXT_OVERRIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// A text field that knows its own text reports it here while it has focus, so
@@ -476,6 +485,15 @@ pub unsafe fn paint(
         state.cached_pixels_per_point = pixels_per_point;
         state.has_cached = true;
         state.wants_keyboard = state.egui_ctx.wants_keyboard_input();
+        if state.wants_keyboard {
+            let focused = state.egui_ctx.memory(|m| m.focused());
+            if let Ok(mut last) = LAST_FOCUSED_ID.lock() {
+                if *last != focused {
+                    *last = focused;
+                    FOCUS_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
 
         // when does egui want to run again?
         let delay = viewport_output
