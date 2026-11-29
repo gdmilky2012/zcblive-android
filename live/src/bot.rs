@@ -363,6 +363,10 @@ pub struct Config {
     /// when switching clickpack, save the hand-changed settings as a preset
     #[serde(default = "true_value")]
     pub auto_save_preset: bool,
+    /// switching to a clickpack without a preset: go back to the normal
+    /// settings (off: keep the settings of the previous clickpack)
+    #[serde(default = "true_value")]
+    pub reset_no_preset: bool,
 }
 
 impl Config {
@@ -510,6 +514,7 @@ impl Default for Config {
             presets: Default::default(),
             auto_preset: true,
             auto_save_preset: true,
+            reset_no_preset: true,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -1511,7 +1516,7 @@ impl Bot {
                     self.toasts
                         .lock()
                         .add(Toast::info(format!("Loaded Preset {} for {name}", idx + 1)));
-                } else if switched {
+                } else if switched && self.conf.reset_no_preset {
                     // no preset for this clickpack: back to the normal settings
                     let defaults = Config::default().preset_data();
                     self.conf.apply_preset_data(&defaults);
@@ -2630,6 +2635,13 @@ impl Bot {
                 "On: every clickpack remembers its own settings (presets).\n\
                 Off: the settings stay the same when you switch clickpack.",
             );
+        if self.conf.auto_preset {
+            ui.checkbox(&mut self.conf.reset_no_preset, "Reset to default for clickpacks without preset")
+                .on_hover_text(
+                    "On: a clickpack that has no preset starts with the normal settings.\n\
+                    Off: it keeps the settings you customized for the previous clickpack.",
+                );
+        }
         if !self.conf.auto_preset || self.clickpack.name.is_empty() {
             return;
         }
