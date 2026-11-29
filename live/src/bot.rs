@@ -628,6 +628,10 @@ pub struct Bot {
     pub clickpacks: Vec<String>,
     /// text of the search bar above the list of saved clickpacks
     pub clickpack_search: String,
+    /// clickpacks ticked in the "Delete clickpacks" list
+    pub delete_selection: std::collections::HashSet<String>,
+    /// waiting for the second tap that confirms the deletion
+    pub delete_confirm: bool,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
@@ -677,6 +681,8 @@ impl Default for Bot {
             noise_sound: None,
             clickpacks: vec![],
             clickpack_search: String::new(),
+            delete_selection: Default::default(),
+            delete_confirm: false,
             preset_clickpack: String::new(),
             preset_applied: false,
             last_clickpack_reload: now,
@@ -2501,8 +2507,129 @@ impl Bot {
         list
     }
 
+    /// Deletes clickpack folders (downloaded or added by hand) from disk.
+    /// Returns (deleted, failed).
+    fn delete_clickpacks(&mut self, names: &[String]) -> (usize, usize) {
+        let (mut ok, mut failed) = (0, 0);
+        for name in names {
+            // never follow a path out of the clickpacks folder
+            if name.is_empty() || name == ".." || name == "." || name.contains(&['/', '\\'][..]) {
+                failed += 1;
+                continue;
+            }
+            if self.clickpack.name == *name {
+                self.unload_clickpack();
+                self.env.update(ClickpackEnv::None, LoadClickpackFor::All);
+            }
+            let mut dirs = vec![utils::data_path("clickpacks").join(name)];
+            if let Some(extra) = utils::extra_clickpacks_dir() {
+                dirs.push(extra.join(name));
+            }
+            let mut removed = false;
+            let mut error = false;
+            for dir in dirs {
+                if dir.is_dir() {
+                    match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => removed = true,
+                        Err(e) => {
+                            log::error!("failed to delete {dir:?}: {e}");
+                            error = true;
+                        }
+                    }
+                }
+            }
+            self.conf.presets.remove(name);
+            if error {
+                failed += 1;
+            } else if removed {
+                ok += 1;
+            }
+        }
+        if let Err(e) = self.reload_clickpacks() {
+            log::error!("failed to reload clickpacks: {e}");
+        }
+        (ok, failed)
+    }
+
+    /// "Delete clickpacks": tick several clickpacks and delete them at once.
+    fn show_clickpack_manager(&mut self, ui: &mut egui::Ui) {
+        if self.clickpacks.is_empty() {
+            return;
+        }
+        // forget ticks of clickpacks that are gone
+        let existing = self.clickpacks.clone();
+        self.delete_selection.retain(|n| existing.contains(n));
+
+        egui::CollapsingHeader::new("Delete clickpacks")
+            .default_open(false)
+            .show(ui, |ui| {
+                let selected = self.delete_selection.len();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Select all").clicked() {
+                        self.delete_selection = existing.iter().cloned().collect();
+                        self.delete_confirm = false;
+                    }
+                    if ui.button("Select none").clicked() {
+                        self.delete_selection.clear();
+                        self.delete_confirm = false;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_source("delete_clickpacks_list")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        for name in &existing {
+                            let mut checked = self.delete_selection.contains(name);
+                            if ui.checkbox(&mut checked, name).changed() {
+                                if checked {
+                                    self.delete_selection.insert(name.clone());
+                                } else {
+                                    self.delete_selection.remove(name);
+                                }
+                                self.delete_confirm = false;
+                            }
+                        }
+                    });
+                if selected == 0 {
+                    self.delete_confirm = false;
+                    ui.add_enabled(false, egui::Button::new("Delete selected"));
+                } else if !self.delete_confirm {
+                    if ui
+                        .button(format!("Delete selected ({selected})"))
+                        .on_hover_text("Works for downloaded clickpacks and for the ones you added yourself")
+                        .clicked()
+                    {
+                        self.delete_confirm = true;
+                    }
+                } else {
+                    ui.label(format!("Delete {selected} clickpack(s) from the phone? This cannot be undone."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Yes, delete").clicked() {
+                            let names: Vec<String> = self.delete_selection.drain().collect();
+                            self.delete_confirm = false;
+                            let (ok, failed) = self.delete_clickpacks(&names);
+                            let msg = if failed == 0 {
+                                format!("Deleted {ok} clickpack(s)")
+                            } else {
+                                format!("Deleted {ok}, failed {failed}")
+                            };
+                            self.toasts.lock().add(Toast::info(msg));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.delete_confirm = false;
+                        }
+                    });
+                }
+            });
+    }
+
     /// Preset buttons of the loaded clickpack.
     fn show_presets(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets")
+            .on_hover_text(
+                "On: every clickpack remembers its own settings (presets).\n\
+                Off: the settings stay the same when you switch clickpack.",
+            );
         if !self.conf.auto_preset || self.clickpack.name.is_empty() {
             return;
         }
@@ -2768,7 +2895,7 @@ impl Bot {
                     },
                 );
             }
-
+            self.show_clickpack_manager(ui);
         });
 
         if self.clickpack.num_sounds != 0 {
