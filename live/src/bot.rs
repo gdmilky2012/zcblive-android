@@ -360,6 +360,9 @@ pub struct Config {
     /// apply the latest preset of a clickpack when switching to it
     #[serde(default = "true_value")]
     pub auto_preset: bool,
+    /// when switching clickpack, save the hand-changed settings as a preset
+    #[serde(default = "true_value")]
+    pub auto_save_preset: bool,
 }
 
 impl Config {
@@ -506,6 +509,7 @@ impl Default for Config {
             show_ui_in_level: false,
             presets: Default::default(),
             auto_preset: true,
+            auto_save_preset: true,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -1472,6 +1476,7 @@ impl Bot {
             // leaving a clickpack whose settings were changed by hand (and
             // never came from a preset): keep them as a preset automatically
             if self.conf.auto_preset
+                && self.conf.auto_save_preset
                 && switched
                 && !self.preset_applied
                 && self.conf.preset_data() != Config::default().preset_data()
@@ -1802,6 +1807,16 @@ impl Bot {
                 the most recent preset of a clickpack is applied when you switch to it",
                 |ui| ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets"),
             );
+            ui.add_enabled_ui(self.conf.auto_preset, |ui| {
+                help_text(
+                    ui,
+                    "If you forgot to save a preset: when you switch to another clickpack, \n\
+                    the settings you changed are saved as a preset of the clickpack you leave.\n\
+                    Not used for clickpacks that already loaded a preset.\n\
+                    (This is not the 5 second config autosave above)",
+                    |ui| ui.checkbox(&mut self.conf.auto_save_preset, "Auto-save preset"),
+                );
+            });
             #[cfg(mobile)]
             help_text(
                 ui,
