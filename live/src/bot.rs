@@ -637,6 +637,11 @@ pub struct Bot {
     pub delete_selection: std::collections::HashSet<String>,
     /// waiting for the second tap that confirms the deletion
     pub delete_confirm: bool,
+    /// background deletion: finished / total folders, running flag, result
+    pub delete_done: Arc<std::sync::atomic::AtomicUsize>,
+    pub delete_total: Arc<std::sync::atomic::AtomicUsize>,
+    pub delete_running: Arc<std::sync::atomic::AtomicBool>,
+    pub delete_result: Arc<Mutex<Option<(usize, usize)>>>,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
@@ -688,6 +693,10 @@ impl Default for Bot {
             clickpack_search: String::new(),
             delete_selection: Default::default(),
             delete_confirm: false,
+            delete_done: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            delete_total: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            delete_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
             preset_applied: false,
             last_clickpack_reload: now,
@@ -2512,52 +2521,106 @@ impl Bot {
         list
     }
 
-    /// Deletes clickpack folders (downloaded or added by hand) from disk.
-    /// Returns (deleted, failed).
-    fn delete_clickpacks(&mut self, names: &[String]) -> (usize, usize) {
-        let (mut ok, mut failed) = (0, 0);
+    /// Deletes clickpack folders (downloaded or added by hand) from disk, in
+    /// background threads (a phone is slow at deleting many small files and the
+    /// game must not freeze meanwhile).
+    fn start_delete_clickpacks(&mut self, names: &[String]) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut dirs: Vec<std::path::PathBuf> = vec![];
+        let mut invalid = 0usize;
         for name in names {
             // never follow a path out of the clickpacks folder
             if name.is_empty() || name == ".." || name == "." || name.contains(&['/', '\\'][..]) {
-                failed += 1;
+                invalid += 1;
                 continue;
             }
             if self.clickpack.name == *name {
                 self.unload_clickpack();
                 self.env.update(ClickpackEnv::None, LoadClickpackFor::All);
             }
-            let mut dirs = vec![utils::data_path("clickpacks").join(name)];
-            if let Some(extra) = utils::extra_clickpacks_dir() {
-                dirs.push(extra.join(name));
+            let dir = utils::data_path("clickpacks").join(name);
+            if dir.is_dir() {
+                dirs.push(dir);
             }
-            let mut removed = false;
-            let mut error = false;
-            for dir in dirs {
+            if let Some(extra) = utils::extra_clickpacks_dir() {
+                let dir = extra.join(name);
                 if dir.is_dir() {
-                    match std::fs::remove_dir_all(&dir) {
-                        Ok(()) => removed = true,
-                        Err(e) => {
-                            log::error!("failed to delete {dir:?}: {e}");
-                            error = true;
-                        }
-                    }
+                    dirs.push(dir);
                 }
             }
             self.conf.presets.remove(name);
-            if error {
-                failed += 1;
-            } else if removed {
-                ok += 1;
-            }
         }
-        if let Err(e) = self.reload_clickpacks() {
-            log::error!("failed to reload clickpacks: {e}");
+
+        self.delete_done.store(0, Ordering::SeqCst);
+        self.delete_total.store(dirs.len(), Ordering::SeqCst);
+        if dirs.is_empty() {
+            *self.delete_result.lock() = Some((0, invalid));
+            return;
         }
-        (ok, failed)
+        self.delete_running.store(true, Ordering::SeqCst);
+
+        let total = dirs.len();
+        let workers = total.min(4);
+        let dirs = Arc::new(dirs);
+        let cursor = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        for _ in 0..workers {
+            let dirs = dirs.clone();
+            let cursor = cursor.clone();
+            let failed = failed.clone();
+            let finished = finished.clone();
+            let done = self.delete_done.clone();
+            let running = self.delete_running.clone();
+            let result = self.delete_result.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let i = cursor.fetch_add(1, Ordering::SeqCst);
+                    if i >= dirs.len() {
+                        break;
+                    }
+                    if let Err(e) = std::fs::remove_dir_all(&dirs[i]) {
+                        log::error!("failed to delete {:?}: {e}", dirs[i]);
+                        failed.fetch_add(1, Ordering::SeqCst);
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                }
+                // the last worker reports
+                if finished.fetch_add(1, Ordering::SeqCst) + 1 == workers {
+                    let bad = failed.load(Ordering::SeqCst);
+                    *result.lock() = Some((total - bad, bad + invalid));
+                    running.store(false, Ordering::SeqCst);
+                }
+            });
+        }
     }
 
     /// "Delete clickpacks": tick several clickpacks and delete them at once.
     fn show_clickpack_manager(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering;
+
+        // finished deleting in the background: refresh the list
+        let finished = self.delete_result.lock().take();
+        if let Some((ok, failed)) = finished {
+            if let Err(e) = self.reload_clickpacks() {
+                log::error!("failed to reload clickpacks: {e}");
+            }
+            let msg = if failed == 0 {
+                format!("Deleted {ok} clickpack(s)")
+            } else {
+                format!("Deleted {ok}, failed {failed}")
+            };
+            self.toasts.lock().add(Toast::info(msg));
+        }
+        if self.delete_running.load(Ordering::SeqCst) {
+            let done = self.delete_done.load(Ordering::SeqCst);
+            let total = self.delete_total.load(Ordering::SeqCst).max(1);
+            ui.label(format!("Deleting clickpacks… {done}/{total}"));
+            ui.add(egui::ProgressBar::new(done as f32 / total as f32));
+            ui.ctx().request_repaint();
+            return;
+        }
         if self.clickpacks.is_empty() {
             return;
         }
@@ -2612,13 +2675,7 @@ impl Bot {
                         if ui.button("Yes, delete").clicked() {
                             let names: Vec<String> = self.delete_selection.drain().collect();
                             self.delete_confirm = false;
-                            let (ok, failed) = self.delete_clickpacks(&names);
-                            let msg = if failed == 0 {
-                                format!("Deleted {ok} clickpack(s)")
-                            } else {
-                                format!("Deleted {ok}, failed {failed}")
-                            };
-                            self.toasts.lock().add(Toast::info(msg));
+                            self.start_delete_clickpacks(&names);
                         }
                         if ui.button("Cancel").clicked() {
                             self.delete_confirm = false;
