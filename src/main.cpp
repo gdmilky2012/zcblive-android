@@ -416,6 +416,12 @@ class $modify(ZCBIMEDispatcher, CCIMEDispatcher) {
 
 // touches that start on top of the menu must not reach the game
 class $modify(ZCBTouchDispatcher, CCTouchDispatcher) {
+    // run before the touch hooks of other mods (e.g. Rotten Tomato's button),
+    // so a touch on the menu is taken by the menu and never reaches them
+    static void onModify(auto& self) {
+        (void)self.setHookPriority("cocos2d::CCTouchDispatcher::touches", Priority::VeryEarly);
+    }
+
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
         if (!touches || touches->count() == 0) {
             CCTouchDispatcher::touches(touches, event, type);
