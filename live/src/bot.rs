@@ -367,9 +367,27 @@ pub struct Config {
     /// settings (off: keep the settings of the previous clickpack)
     #[serde(default = "true_value")]
     pub reset_no_preset: bool,
+    /// use `default_volume` as the normal (reset) global volume
+    #[serde(default)]
+    pub use_default_volume: bool,
+    #[serde(default = "one_f64")]
+    pub default_volume: f64,
+}
+
+fn one_f64() -> f64 {
+    1.0
 }
 
 impl Config {
+    /// the "normal" settings: the defaults, with the chosen default volume
+    pub fn base_preset(&self) -> PresetData {
+        let mut d = Config::default().preset_data();
+        if self.use_default_volume {
+            d.volume_settings.global_volume = self.default_volume;
+        }
+        d
+    }
+
     pub fn preset_data(&self) -> PresetData {
         PresetData {
             pitch_enabled: self.pitch_enabled,
@@ -515,6 +533,8 @@ impl Default for Config {
             auto_preset: true,
             auto_save_preset: true,
             reset_no_preset: true,
+            use_default_volume: false,
+            default_volume: 1.0,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -627,6 +647,8 @@ pub struct Bot {
     pub is_loading_clickpack: Arc<AtomicBool>,
     pub prev_pitch: f64,
     pub prev_volume: f64,
+    /// the menu was closed (or never shown) since the last drawn frame
+    pub menu_was_hidden: bool,
     pub prev_spam_offset: f64,
     pub buffer_size_changed: bool,
     pub noise_sound: Option<SoundHandle>,
@@ -686,6 +708,7 @@ impl Default for Bot {
             is_loading_clickpack: Arc::new(AtomicBool::new(false)),
             prev_pitch: f64::NAN,
             prev_volume: f64::NAN,
+            menu_was_hidden: true,
             prev_spam_offset: f64::NAN,
             buffer_size_changed: false,
             noise_sound: None,
@@ -1499,7 +1522,7 @@ impl Bot {
                 && self.conf.auto_save_preset
                 && switched
                 && !self.preset_applied
-                && self.conf.preset_data() != Config::default().preset_data()
+                && self.conf.preset_data() != self.conf.base_preset()
             {
                 let old = self.preset_clickpack.clone();
                 let has_presets = self
@@ -1527,7 +1550,7 @@ impl Bot {
                         .add(Toast::info(format!("Loaded Preset {} for {name}", idx + 1)));
                 } else if switched && self.conf.reset_no_preset {
                     // no preset for this clickpack: back to the normal settings
-                    let defaults = Config::default().preset_data();
+                    let defaults = self.conf.base_preset();
                     self.conf.apply_preset_data(&defaults);
                 }
             }
@@ -1614,6 +1637,7 @@ impl Bot {
             if matches!(self.conf.toast_visibility, ToastVisibility::AlwaysVisible) {
                 self.toasts.lock().show(ctx); // but still draw toast queue
             }
+            self.menu_was_hidden = true;
             return;
         }
 
@@ -1647,6 +1671,20 @@ impl Bot {
         let mobile = cfg!(mobile);
         let screen = ctx.screen_rect();
         let mut window = egui::Window::new("ZCB Live");
+        // the menu was just opened: always put it in the middle of the screen
+        // (afterwards it can be moved freely)
+        if self.menu_was_hidden {
+            self.menu_was_hidden = false;
+            let size = ctx
+                .memory(|m| m.area_rect(egui::Id::new("ZCB Live")))
+                .map(|r| r.size())
+                .unwrap_or(egui::vec2(
+                    (screen.width() * 0.62).clamp(260.0, 460.0),
+                    (screen.height() * 0.7).min(300.0),
+                ));
+            let pos = screen.center() - size * 0.5;
+            window = window.current_pos(egui::pos2(pos.x.max(0.0), pos.y.max(0.0)));
+        }
         if mobile {
             window = window
                 .default_pos(egui::pos2(56.0, 8.0))
@@ -1827,6 +1865,27 @@ impl Bot {
                 the most recent preset of a clickpack is applied when you switch to it",
                 |ui| ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets"),
             );
+            help_text(
+                ui,
+                "Use your own normal volume instead of 1.0 (the built-in default).\n\
+                It is used when settings are reset (e.g. clickpacks without a preset)",
+                |ui| {
+                    let r = ui.checkbox(&mut self.conf.use_default_volume, "Default volume");
+                    if r.changed() && self.conf.use_default_volume {
+                        self.conf.volume_settings.global_volume = self.conf.default_volume;
+                    }
+                    r
+                },
+            );
+            if self.conf.use_default_volume {
+                let r = ui.add(
+                    egui::Slider::new(&mut self.conf.default_volume, 0.0..=2.0)
+                        .text("Volume (1.0 = default)"),
+                );
+                if r.changed() {
+                    self.conf.volume_settings.global_volume = self.conf.default_volume;
+                }
+            }
             ui.add_enabled_ui(self.conf.auto_preset, |ui| {
                 help_text(
                     ui,
@@ -2758,7 +2817,7 @@ impl Bot {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search saved clickpacks")
-                .desired_width(ui.available_width() * 0.45),
+                .desired_width(ui.available_width() * 0.8),
         );
         #[cfg(mobile)]
         if r.has_focus() {
