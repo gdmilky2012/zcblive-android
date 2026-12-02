@@ -106,6 +106,7 @@ void zcblive_on_quit();
 void zcblive_on_death();
 bool zcblive_do_force_player2_sounds();
 bool zcblive_do_use_alternate_hook();
+bool zcblive_menu_clicks();
 void zcblive_on_update(float dt);
 
 #ifdef GEODE_IS_WINDOWS
@@ -501,6 +502,23 @@ void handleAction(int button, bool player1, bool push, PlayLayer* playLayer) {
                       push);
 }
 
+// the cube of the main menu ("gameplay main menu" of other mods)
+static bool isMenuPlayer(PlayerObject* player) {
+	if (PlayLayer::get() != nullptr || LevelEditorLayer::get() != nullptr) return false;
+	auto scene = CCDirector::get()->getRunningScene();
+	if (!scene) return false;
+	auto menu = scene->getChildByType<MenuLayer>(0);
+	if (!menu || !menu->m_menuGameLayer) return false;
+	return menu->m_menuGameLayer->m_playerObject == player;
+}
+
+static void menuClick(PlayerObject* player, PlayerButton button, bool push) {
+	if (button != PlayerButton::Jump || !isMenuPlayer(player) || !zcblive_menu_clicks()) return;
+	zcblive_set_is_in_level(true);
+	zcblive_set_playlayer_time(-1.0); // no level: the bot uses real time
+	::handleAction(static_cast<int>(button), true, push, nullptr);
+}
+
 // clang-format off
 class $modify(PlayerObject) {
 	void handlePushOrRelease(PlayerButton button, bool push) {
@@ -521,6 +539,7 @@ class $modify(PlayerObject) {
 	}
 
 	bool pushButton(PlayerButton button) {
+		menuClick(this, button, true);
 		if (zcblive_do_use_alternate_hook()) {
 			handlePushOrRelease(button, true);
 		}
@@ -528,6 +547,7 @@ class $modify(PlayerObject) {
 	}
 
 	bool releaseButton(PlayerButton button) {
+		menuClick(this, button, false);
 		if (zcblive_do_use_alternate_hook()) {
 			handlePushOrRelease(button, false);
 		}

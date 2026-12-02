@@ -417,6 +417,11 @@ unsafe extern "C" fn zcblive_do_force_player2_sounds() -> bool {
 }
 
 #[no_mangle]
+unsafe extern "C" fn zcblive_menu_clicks() -> bool {
+    guard(false, || BOT.conf.menu_clicks)
+}
+
+#[no_mangle]
 unsafe extern "C" fn zcblive_do_use_alternate_hook() -> bool {
     guard(false, || BOT.conf.use_alternate_hook)
 }

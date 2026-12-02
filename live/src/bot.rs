@@ -341,6 +341,10 @@ pub struct Config {
     pub death_release_delay_neg: bool,
     #[serde(default = "bool::default")]
     pub force_player2_sounds: bool,
+    /// play clicks for the cube of the main menu ("gameplay main menu" of
+    /// other mods like Eclipse or Megahack)
+    #[serde(default = "bool::default")]
+    pub menu_clicks: bool,
     #[serde(default = "bool::default")]
     pub play_noise_when_disabled: bool,
     #[serde(default = "IgnoredClickTypes::default")]
@@ -540,6 +544,7 @@ impl Default for Config {
             death_release_delay_offset: death_release_delay_offset_default(),
             death_release_delay_neg: false,
             force_player2_sounds: false,
+            menu_clicks: false,
             play_noise_when_disabled: false,
             ignored_click_types: IgnoredClickTypes::default(),
             use_ingame_time: false,
@@ -1879,7 +1884,7 @@ impl Bot {
             );
             if self.conf.use_default_volume {
                 let r = ui.add(
-                    egui::Slider::new(&mut self.conf.default_volume, 0.0..=2.0)
+                    egui::Slider::new(&mut self.conf.default_volume, 0.0..=20.0)
                         .text("Volume (1.0 = default)"),
                 );
                 if r.changed() {
@@ -2236,6 +2241,15 @@ impl Bot {
                         &mut self.conf.force_playing_platformer,
                         "Force playing platformer sounds",
                     );
+                },
+            );
+            help_text(
+                ui,
+                "Plays clicks for the cube in the main menu, so \"gameplay main menu\"\n\
+                of other mods (Eclipse, Megahack...) works with the clickpack.\n\
+                The cube that jumps by itself in the normal menu may click too",
+                |ui| {
+                    ui.checkbox(&mut self.conf.menu_clicks, "Clicks in main menu gameplay");
                 },
             );
             help_text(
@@ -2836,6 +2850,16 @@ impl Bot {
         egui::ComboBox::from_label("Select clickpack")
             .selected_text(ellipsis)
             .show_ui(ui, |ui| {
+                // phone: dragging the finger over the names scrolls the list too
+                // (a tap still selects, a drag does not)
+                #[cfg(mobile)]
+                {
+                    let (down, delta) =
+                        ui.input(|i| (i.pointer.primary_down(), i.pointer.delta()));
+                    if down && delta.y != 0.0 && ui.rect_contains_pointer(ui.clip_rect()) {
+                        ui.scroll_with_delta(egui::vec2(0.0, delta.y));
+                    }
+                }
                 let ordered = self.ordered_clickpacks();
                 for dirname in &ordered {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
