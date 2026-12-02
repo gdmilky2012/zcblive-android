@@ -1,5 +1,6 @@
 #include "fmod.h"
 #include <Geode/Geode.hpp>
+#include <limits>
 #include <Geode/modify/CCEGLView.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/LevelEditorLayer.hpp>
@@ -420,7 +421,10 @@ class $modify(ZCBTouchDispatcher, CCTouchDispatcher) {
     // run before the touch hooks of other mods (e.g. Rotten Tomato's button),
     // so a touch on the menu is taken by the menu and never reaches them
     static void onModify(auto& self) {
-        (void)self.setHookPriority("cocos2d::CCTouchDispatcher::touches", Priority::VeryEarly);
+        // the smallest possible number: before every other mod (Keyboard Keybind
+        // overlays, Rotten Tomato...), so touches on the menu never reach them
+        (void)self.setHookPriority("cocos2d::CCTouchDispatcher::touches",
+                                   static_cast<int32_t>(std::numeric_limits<int32_t>::min()));
     }
 
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
