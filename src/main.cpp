@@ -421,10 +421,10 @@ class $modify(ZCBTouchDispatcher, CCTouchDispatcher) {
     // run before the touch hooks of other mods (e.g. Rotten Tomato's button),
     // so a touch on the menu is taken by the menu and never reaches them
     static void onModify(auto& self) {
-        // the smallest possible number: before every other mod (Keyboard Keybind
+        // almost the smallest number (Rotten Tomato is even earlier): before other mods (Keyboard Keybind
         // overlays, Rotten Tomato...), so touches on the menu never reach them
         (void)self.setHookPriority("cocos2d::CCTouchDispatcher::touches",
-                                   static_cast<int32_t>(std::numeric_limits<int32_t>::min()));
+                                   static_cast<int32_t>(std::numeric_limits<int32_t>::min()) + 500);
     }
 
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
