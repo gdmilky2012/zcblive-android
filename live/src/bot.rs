@@ -680,6 +680,7 @@ pub struct Bot {
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
     pub test_pad_down: bool,
+    pub delete_list_rect: Option<egui::Rect>,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
     pub preset_applied: bool,
     pub last_clickpack_reload: Instant,
@@ -736,6 +737,7 @@ impl Default for Bot {
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
             test_pad_down: false,
+            delete_list_rect: None,
             preset_applied: false,
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
@@ -2747,9 +2749,23 @@ impl Bot {
                         self.delete_confirm = false;
                     }
                 });
-                egui::ScrollArea::vertical()
+                // this small list only scrolls when the finger starts ON it; a drag
+                // anywhere else scrolls the whole tab (not this list)
+                let list_active = match self.delete_list_rect {
+                    Some(r) => ui.input(|i| {
+                        let p = if i.pointer.any_down() {
+                            i.pointer.press_origin()
+                        } else {
+                            i.pointer.hover_pos()
+                        };
+                        p.map_or(false, |p| r.contains(p))
+                    }),
+                    None => false,
+                };
+                let list_out = egui::ScrollArea::vertical()
                     .id_source("delete_clickpacks_list")
                     .max_height(170.0)
+                    .enable_scrolling(list_active)
                     .show(ui, |ui| {
                         for name in &existing {
                             let mut checked = self.delete_selection.contains(name);
@@ -2763,6 +2779,7 @@ impl Bot {
                             }
                         }
                     });
+                self.delete_list_rect = Some(list_out.inner_rect);
                 if selected == 0 {
                     self.delete_confirm = false;
                     ui.add_enabled(false, egui::Button::new("Delete selected"));
