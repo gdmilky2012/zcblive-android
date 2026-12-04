@@ -374,6 +374,12 @@ pub struct Config {
     /// use `default_volume` as the normal (reset) global volume
     #[serde(default)]
     pub use_default_volume: bool,
+    /// saved clickpacks: the recently used ones come first
+    #[serde(default)]
+    pub sort_recent: bool,
+    /// clickpacks in the order they were used (newest first)
+    #[serde(default)]
+    pub recent_clickpacks: Vec<String>,
     #[serde(default = "one_f64")]
     pub default_volume: f64,
 }
@@ -538,6 +544,8 @@ impl Default for Config {
             auto_save_preset: true,
             reset_no_preset: true,
             use_default_volume: false,
+            sort_recent: false,
+            recent_clickpacks: vec![],
             default_volume: 1.0,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
@@ -671,6 +679,7 @@ pub struct Bot {
     pub delete_result: Arc<Mutex<Option<(usize, usize)>>>,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
+    pub test_pad_down: bool,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
     pub preset_applied: bool,
     pub last_clickpack_reload: Instant,
@@ -726,6 +735,7 @@ impl Default for Bot {
             delete_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
+            test_pad_down: false,
             preset_applied: false,
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
@@ -1544,6 +1554,12 @@ impl Bot {
                 }
             }
             self.preset_clickpack = self.clickpack.name.clone();
+            if !self.clickpack.name.is_empty() {
+                let name = self.clickpack.name.clone();
+                self.conf.recent_clickpacks.retain(|n| *n != name);
+                self.conf.recent_clickpacks.insert(0, name);
+                self.conf.recent_clickpacks.truncate(100);
+            }
             self.preset_applied = false;
             if self.conf.auto_preset && !self.clickpack.name.is_empty() {
                 let name = self.clickpack.name.clone();
@@ -2569,7 +2585,18 @@ impl Bot {
     fn ordered_clickpacks(&self) -> Vec<String> {
         let q = self.clickpack_search.trim().to_lowercase();
         let mut list = self.clickpacks.clone();
+        // recently used first (same order the clickpacks were used in)
+        let recent_rank = |n: &String| -> usize {
+            self.conf
+                .recent_clickpacks
+                .iter()
+                .position(|r| r == n)
+                .unwrap_or(usize::MAX)
+        };
         if q.is_empty() {
+            if self.conf.sort_recent {
+                list.sort_by_key(|n| recent_rank(n));
+            }
             return list;
         }
         let score = |name: &str| -> (u8, usize) {
@@ -2590,7 +2617,12 @@ impl Bot {
             }
             (4, 0)
         };
-        list.sort_by_key(|n| score(n)); // stable: alphabetical inside a group
+        if self.conf.sort_recent {
+            // the closest match is first; inside a group the recent ones first
+            list.sort_by_key(|n| (score(n), recent_rank(n)));
+        } else {
+            list.sort_by_key(|n| score(n)); // stable: alphabetical inside a group
+        }
         list
     }
 
@@ -2827,12 +2859,61 @@ impl Bot {
     }
 
     /// Search box for the saved clickpacks.
+    /// plays a click / release of the current clickpack with the current settings
+    fn test_action(&mut self, push: bool) {
+        let was = self.is_in_level;
+        self.is_in_level = true;
+        unsafe { self.on_action(Button::Jump, false, push) };
+        self.is_in_level = was;
+    }
+
+    /// dashed box: tap or hold it to hear the clickpack (like a level click)
+    fn show_test_pad(&mut self, ui: &mut egui::Ui) {
+        if self.clickpack.num_sounds == 0 {
+            return;
+        }
+        let size = egui::vec2(ui.available_width(), 56.0);
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        let pressed = resp.is_pointer_button_down_on();
+        let col = if pressed {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let stroke = egui::Stroke::new(1.5, col);
+        let pts = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ];
+        ui.painter()
+            .extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Tap / hold to test the clickpack",
+            egui::FontId::proportional(14.0),
+            col,
+        );
+        if pressed != self.test_pad_down {
+            self.test_pad_down = pressed;
+            self.test_action(pressed);
+        }
+    }
+
     fn clickpack_search_box(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| self.clickpack_search_row(ui));
+    }
+
+    fn clickpack_search_row(&mut self, ui: &mut egui::Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search saved clickpacks")
-                .desired_width(ui.available_width() * 0.8),
+                .desired_width(ui.available_width() * 0.62),
         );
+        ui.checkbox(&mut self.conf.sort_recent, "Recent");
         #[cfg(mobile)]
         if r.has_focus() {
             egui_gl_hook::set_focused_text(&self.clickpack_search);
@@ -3047,6 +3128,7 @@ impl Bot {
                     },
                 );
             }
+            self.show_test_pad(ui);
             self.show_clickpack_manager(ui);
         });
 
