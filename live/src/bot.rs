@@ -679,7 +679,7 @@ pub struct Bot {
     pub delete_result: Arc<Mutex<Option<(usize, usize)>>>,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
-    pub test_pad_down: bool,
+    pub test_pad_down: [bool; 2],
     pub delete_list_rect: Option<egui::Rect>,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
     pub preset_applied: bool,
@@ -736,7 +736,7 @@ impl Default for Bot {
             delete_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
-            test_pad_down: false,
+            test_pad_down: [false; 2],
             delete_list_rect: None,
             preset_applied: false,
             last_clickpack_reload: now,
@@ -2877,47 +2877,55 @@ impl Bot {
 
     /// Search box for the saved clickpacks.
     /// plays a click / release of the current clickpack with the current settings
-    fn test_action(&mut self, push: bool) {
+    fn test_action(&mut self, player2: bool, push: bool) {
         let was = self.is_in_level;
         self.is_in_level = true;
-        unsafe { self.on_action(Button::Jump, false, push) };
+        unsafe { self.on_action(Button::Jump, player2, push) };
         self.is_in_level = was;
     }
 
-    /// dashed box: tap or hold it to hear the clickpack (like a level click)
+    /// two dashed squares: P1 on the left, P2 on the right. Tap or hold one to
+    /// hear the clickpack (like a click in a level)
     fn show_test_pad(&mut self, ui: &mut egui::Ui) {
         if self.clickpack.num_sounds == 0 {
             return;
         }
-        let size = egui::vec2(ui.available_width(), 56.0);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        let pressed = resp.is_pointer_button_down_on();
-        let col = if pressed {
-            ui.visuals().selection.bg_fill
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        let stroke = egui::Stroke::new(1.5, col);
-        let pts = [
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-            rect.left_top(),
-        ];
-        ui.painter()
-            .extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Tap / hold to test the clickpack",
-            egui::FontId::proportional(14.0),
-            col,
-        );
-        if pressed != self.test_pad_down {
-            self.test_pad_down = pressed;
-            self.test_action(pressed);
-        }
+        let side = 64.0;
+        ui.horizontal(|ui| {
+            for player2 in [false, true] {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+                let pressed = resp.is_pointer_button_down_on();
+                let col = if pressed {
+                    ui.visuals().selection.bg_fill
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let stroke = egui::Stroke::new(1.5, col);
+                let pts = [
+                    rect.left_top(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                    rect.left_bottom(),
+                    rect.left_top(),
+                ];
+                ui.painter()
+                    .extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if player2 { "P2" } else { "P1" },
+                    egui::FontId::proportional(16.0),
+                    col,
+                );
+                let idx = player2 as usize;
+                if pressed != self.test_pad_down[idx] {
+                    self.test_pad_down[idx] = pressed;
+                    self.test_action(player2, pressed);
+                }
+                ui.add_space(side * 0.5);
+            }
+        });
     }
 
     fn clickpack_search_box(&mut self, ui: &mut egui::Ui) {
