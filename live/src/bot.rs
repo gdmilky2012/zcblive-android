@@ -286,6 +286,38 @@ pub struct Preset {
     pub data: PresetData,
 }
 
+/// Everything that can be different for player 1 and player 2.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct PlayerSettings {
+    pub pitch_enabled: bool,
+    pub pitch: Pitch,
+    pub timings: Timings,
+    pub volume_settings: VolumeSettings,
+    pub click_speedhack: f64,
+    ignored_click_types: IgnoredClickTypes,
+}
+
+impl PlayerSettings {
+    fn from_config(c: &Config) -> Self {
+        Self {
+            pitch_enabled: c.pitch_enabled,
+            pitch: c.pitch.clone(),
+            timings: c.timings.clone(),
+            volume_settings: c.volume_settings.clone(),
+            click_speedhack: c.click_speedhack,
+            ignored_click_types: c.ignored_click_types.clone(),
+        }
+    }
+
+    fn pitch(&self) -> f64 {
+        if self.pitch_enabled {
+            utils::f64_range(self.pitch.from..=self.pitch.to)
+        } else {
+            1.0
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Config {
     pub pitch_enabled: bool,
@@ -382,6 +414,16 @@ pub struct Config {
     pub recent_clickpacks: Vec<String>,
     #[serde(default = "one_f64")]
     pub default_volume: f64,
+    /// player 1 and player 2 have their own settings (pitch, timings, volume,
+    /// spam volume, ignored clicks, speed). Off: both use the same settings
+    #[serde(default = "true_value")]
+    pub per_player: bool,
+    /// the settings in the menu (and the fields above) belong to player 2
+    #[serde(default)]
+    pub editing_p2: bool,
+    /// the settings of the player that is NOT shown in the menu
+    #[serde(default)]
+    pub other_player: Option<PlayerSettings>,
 }
 
 fn one_f64() -> f64 {
@@ -389,6 +431,39 @@ fn one_f64() -> f64 {
 }
 
 impl Config {
+    fn ensure_other_player(&mut self) {
+        if self.other_player.is_none() {
+            self.other_player = Some(PlayerSettings::from_config(self));
+        }
+    }
+
+    /// the settings a click of the given player uses
+    pub fn settings_for(&mut self, player2: bool) -> PlayerSettings {
+        if self.per_player && player2 != self.editing_p2 {
+            self.ensure_other_player();
+            self.other_player.clone().unwrap()
+        } else {
+            PlayerSettings::from_config(self)
+        }
+    }
+
+    /// choose which player the menu edits (swaps the settings in and out)
+    pub fn edit_player(&mut self, p2: bool) {
+        if self.editing_p2 == p2 {
+            return;
+        }
+        self.ensure_other_player();
+        if let Some(other) = self.other_player.as_mut() {
+            std::mem::swap(&mut self.pitch_enabled, &mut other.pitch_enabled);
+            std::mem::swap(&mut self.pitch, &mut other.pitch);
+            std::mem::swap(&mut self.timings, &mut other.timings);
+            std::mem::swap(&mut self.volume_settings, &mut other.volume_settings);
+            std::mem::swap(&mut self.click_speedhack, &mut other.click_speedhack);
+            std::mem::swap(&mut self.ignored_click_types, &mut other.ignored_click_types);
+        }
+        self.editing_p2 = p2;
+    }
+
     /// the "normal" settings: the defaults, with the chosen default volume
     pub fn base_preset(&self) -> PresetData {
         let mut d = Config::default().preset_data();
@@ -547,6 +622,9 @@ impl Default for Config {
             sort_recent: false,
             recent_clickpacks: vec![],
             default_volume: 1.0,
+            per_player: true,
+            editing_p2: false,
+            other_player: None,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -1188,14 +1266,6 @@ impl Bot {
         }
     }
 
-    fn get_pitch(&self) -> f64 {
-        if self.conf.pitch_enabled {
-            utils::f64_range(self.conf.pitch.from..=self.conf.pitch.to)
-        } else {
-            1.0
-        }
-    }
-
     #[allow(unused_variables)]
     pub fn on_init(&mut self, playlayer: usize) {
         #[cfg(not(feature = "geode"))]
@@ -1309,10 +1379,12 @@ impl Bot {
             return;
         }
         let dt = (now - prev_time.time).abs();
-        let mut timings = self.conf.timings.clone();
+        // settings of the player that clicked (individual P1/P2 settings)
+        let ps = self.conf.settings_for(player2);
+        let mut timings = ps.timings.clone();
         timings.sanitize();
         let click_type = ClickType::from_time(push, dt, &timings);
-        if self.conf.ignored_click_types.is_ignored(click_type) {
+        if ps.ignored_click_types.is_ignored(click_type) {
             return;
         }
         let use_fmod = self.conf.use_fmod;
@@ -1322,7 +1394,7 @@ impl Bot {
             .clickpack
             .get_random_click(click_type, player2, button)
             .clone();
-        let pitch = self.get_pitch() * self.conf.click_speedhack;
+        let pitch = ps.pitch() * ps.click_speedhack;
         // if self.conf.sync_speed_with_game {
         //     pitch *= gd_audio_pitch() as f64;
         // }
@@ -1332,7 +1404,7 @@ impl Bot {
 
         // compute & change volume
         {
-            let vol = &self.conf.volume_settings;
+            let vol = &ps.volume_settings;
             let mut volume = 1.0;
             if vol.volume_var != 0.0 {
                 volume += utils::f64_range(-vol.volume_var..=vol.volume_var);
@@ -2180,6 +2252,29 @@ impl Bot {
     }
 
     fn show_audio_window(&mut self, ui: &mut egui::Ui) {
+        // individual P1/P2 settings were turned off: go back to the P1 values
+        if !self.conf.per_player && self.conf.editing_p2 {
+            self.conf.edit_player(false);
+        }
+        ui.horizontal(|ui| {
+            help_text(
+                ui,
+                "Choose which player's settings you are editing below (pitch, timings, \
+                volume, spam volume, ignored clicks, speed).\n\
+                Turn it off in Options > \"Individual P1/P2 settings\": both players then use the P1 settings",
+                |ui| {
+                    ui.add_enabled_ui(self.conf.per_player, |ui| {
+                        let p2 = self.conf.editing_p2;
+                        if ui.selectable_label(!p2, "P1").clicked() {
+                            self.conf.edit_player(false);
+                        }
+                        if ui.selectable_label(p2, "P2").clicked() {
+                            self.conf.edit_player(true);
+                        }
+                    });
+                },
+            );
+        });
         ui.add_enabled_ui(
             self.clickpack.has_noise() && !self.is_loading_clickpack(),
             |ui| {
@@ -2278,6 +2373,17 @@ impl Bot {
                     ui.checkbox(
                         &mut self.conf.force_player2_sounds,
                         "Force playing player 2 sounds",
+                    );
+                },
+            );
+            help_text(
+                ui,
+                "Player 1 and player 2 have their own pitch, timings, volume and spam volume.\n\
+                When off, the P1/P2 buttons in the Audio tab are greyed out and both players use the same settings",
+                |ui| {
+                    ui.checkbox(
+                        &mut self.conf.per_player,
+                        "Individual P1/P2 settings",
                     );
                 },
             );
