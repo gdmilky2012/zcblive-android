@@ -421,6 +421,9 @@ pub struct Config {
     /// the settings in the menu (and the fields above) belong to player 2
     #[serde(default)]
     pub editing_p2: bool,
+    /// GD setting "Flip 2-Player Controls": swap player 1 / player 2 sounds
+    #[serde(default)]
+    pub flip_p2_sound: bool,
     /// the settings of the player that is NOT shown in the menu
     #[serde(default)]
     pub other_player: Option<PlayerSettings>,
@@ -624,6 +627,7 @@ impl Default for Config {
             default_volume: 1.0,
             per_player: true,
             editing_p2: false,
+            flip_p2_sound: false,
             other_player: None,
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
@@ -759,6 +763,7 @@ pub struct Bot {
     pub preset_clickpack: String,
     pub test_pad_down: [bool; 2],
     pub delete_list_rect: Option<egui::Rect>,
+    pub delete_list_offset: f32,
     /// the settings of `preset_clickpack` came from a preset (no autosave then)
     pub preset_applied: bool,
     pub last_clickpack_reload: Instant,
@@ -816,6 +821,7 @@ impl Default for Bot {
             preset_clickpack: String::new(),
             test_pad_down: [false; 2],
             delete_list_rect: None,
+            delete_list_offset: 0.0,
             preset_applied: false,
             last_clickpack_reload: now,
             system: FmodSystem::new(std::ptr::null_mut()),
@@ -1349,6 +1355,9 @@ impl Bot {
         if self.clickpack.num_sounds == 0 || !self.is_in_level || !self.conf.enabled {
             return;
         }
+        if self.conf.flip_p2_sound {
+            player2 = !player2;
+        }
         #[cfg(not(feature = "geode"))]
         if player2 && !self.playlayer.is_null()
         /* FIXME(2.206): && !self.playlayer.level_settings().is_2player() */
@@ -1792,6 +1801,11 @@ impl Bot {
             });
         }
         let mut scroll_area = egui::ScrollArea::both();
+        // a finger that started on the delete list drives only that list
+        let press_in_list = self.delete_list_rect.map_or(false, |r| {
+            ctx.input(|i| i.pointer.any_down() && i.pointer.press_origin().map_or(false, |p| r.contains(p)))
+        });
+        scroll_area = scroll_area.drag_to_scroll(!press_in_list);
         if mobile {
             scroll_area = scroll_area
                 .max_height((screen.height() - 110.0).max(80.0))
@@ -2378,6 +2392,14 @@ impl Bot {
             );
             help_text(
                 ui,
+                "Same as the \"Flip 2-Player Controls\" setting of Geometry Dash: player 1 plays the \
+                player 2 sounds and the other way around",
+                |ui| {
+                    ui.checkbox(&mut self.conf.flip_p2_sound, "Flip P2 control (swap P1/P2 sounds)");
+                },
+            );
+            help_text(
+                ui,
                 "Player 1 and player 2 have their own pitch, timings, volume and spam volume.\n\
                 When off, the P1/P2 buttons in the Audio tab are greyed out and both players use the same settings",
                 |ui| {
@@ -2855,23 +2877,18 @@ impl Bot {
                         self.delete_confirm = false;
                     }
                 });
-                // this small list only scrolls when the finger starts ON it; a drag
-                // anywhere else scrolls the whole tab (not this list)
-                let list_active = match self.delete_list_rect {
-                    Some(r) => ui.input(|i| {
-                        let p = if i.pointer.any_down() {
-                            i.pointer.press_origin()
-                        } else {
-                            i.pointer.hover_pos()
-                        };
-                        p.map_or(false, |p| r.contains(p))
-                    }),
-                    None => false,
-                };
+                // manual drag scrolling for this list (nested scroll areas fight over touch drags)
+                if press_in_list_now(ui, self.delete_list_rect) {
+                    self.delete_list_offset -= ui.input(|i| i.pointer.delta().y);
+                    if self.delete_list_offset < 0.0 {
+                        self.delete_list_offset = 0.0;
+                    }
+                }
                 let list_out = egui::ScrollArea::vertical()
                     .id_source("delete_clickpacks_list")
                     .max_height(170.0)
-                    .enable_scrolling(list_active)
+                    .drag_to_scroll(false)
+                    .vertical_scroll_offset(self.delete_list_offset)
                     .show(ui, |ui| {
                         for name in &existing {
                             let mut checked = self.delete_selection.contains(name);
@@ -2885,6 +2902,7 @@ impl Bot {
                             }
                         }
                     });
+                self.delete_list_offset = list_out.state.offset.y;
                 self.delete_list_rect = Some(list_out.inner_rect);
                 if selected == 0 {
                     self.delete_confirm = false;
@@ -3403,4 +3421,10 @@ impl Drop for Bot {
         self.unload_clickpack();
         self.release_fmod()
     }
+}
+
+fn press_in_list_now(ui: &egui::Ui, rect: Option<egui::Rect>) -> bool {
+    rect.map_or(false, |r| {
+        ui.input(|i| i.pointer.any_down() && i.pointer.press_origin().map_or(false, |p| r.contains(p)))
+    })
 }
