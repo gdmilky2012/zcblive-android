@@ -286,6 +286,9 @@ pub struct Preset {
     pub data: PresetData,
 }
 
+/// 0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2
+pub const SLOT_COUNT: usize = 6;
+
 /// Everything that can be different for player 1 and player 2.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct PlayerSettings {
@@ -420,13 +423,13 @@ pub struct Config {
     pub per_player: bool,
     /// the settings in the menu (and the fields above) belong to player 2
     #[serde(default)]
-    pub editing_p2: bool,
+    pub editing_slot: u8,
     /// GD setting "Flip 2-Player Controls": swap player 1 / player 2 sounds
     #[serde(default)]
     pub flip_p2_sound: bool,
     /// the settings of the player that is NOT shown in the menu
     #[serde(default)]
-    pub other_player: Option<PlayerSettings>,
+    pub slots: Vec<PlayerSettings>,
 }
 
 fn one_f64() -> f64 {
@@ -434,37 +437,41 @@ fn one_f64() -> f64 {
 }
 
 impl Config {
-    fn ensure_other_player(&mut self) {
-        if self.other_player.is_none() {
-            self.other_player = Some(PlayerSettings::from_config(self));
+    fn ensure_slots(&mut self) {
+        while self.slots.len() < SLOT_COUNT {
+            let ps = PlayerSettings::from_config(self);
+            self.slots.push(ps);
         }
     }
 
-    /// the settings a click of the given player uses
-    pub fn settings_for(&mut self, player2: bool) -> PlayerSettings {
-        if self.per_player && player2 != self.editing_p2 {
-            self.ensure_other_player();
-            self.other_player.clone().unwrap()
+    /// the settings a click of the given slot uses
+    /// (0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2)
+    pub fn settings_for(&mut self, slot: usize) -> PlayerSettings {
+        if self.per_player && slot != self.editing_slot as usize {
+            self.ensure_slots();
+            self.slots[slot.min(SLOT_COUNT - 1)].clone()
         } else {
             PlayerSettings::from_config(self)
         }
     }
 
-    /// choose which player the menu edits (swaps the settings in and out)
-    pub fn edit_player(&mut self, p2: bool) {
-        if self.editing_p2 == p2 {
+    /// choose which slot the menu edits (stores the shown settings, loads the new ones)
+    pub fn edit_slot(&mut self, slot: usize) {
+        let slot = slot.min(SLOT_COUNT - 1);
+        if self.editing_slot as usize == slot {
             return;
         }
-        self.ensure_other_player();
-        if let Some(other) = self.other_player.as_mut() {
-            std::mem::swap(&mut self.pitch_enabled, &mut other.pitch_enabled);
-            std::mem::swap(&mut self.pitch, &mut other.pitch);
-            std::mem::swap(&mut self.timings, &mut other.timings);
-            std::mem::swap(&mut self.volume_settings, &mut other.volume_settings);
-            std::mem::swap(&mut self.click_speedhack, &mut other.click_speedhack);
-            std::mem::swap(&mut self.ignored_click_types, &mut other.ignored_click_types);
-        }
-        self.editing_p2 = p2;
+        self.ensure_slots();
+        let cur = PlayerSettings::from_config(self);
+        self.slots[self.editing_slot as usize] = cur;
+        let n = self.slots[slot].clone();
+        self.pitch_enabled = n.pitch_enabled;
+        self.pitch = n.pitch;
+        self.timings = n.timings;
+        self.volume_settings = n.volume_settings;
+        self.click_speedhack = n.click_speedhack;
+        self.ignored_click_types = n.ignored_click_types;
+        self.editing_slot = slot as u8;
     }
 
     /// the "normal" settings: the defaults, with the chosen default volume
@@ -626,9 +633,9 @@ impl Default for Config {
             recent_clickpacks: vec![],
             default_volume: 1.0,
             per_player: true,
-            editing_p2: false,
+            editing_slot: 0,
             flip_p2_sound: false,
-            other_player: None,
+            slots: Vec::new(),
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
@@ -1389,7 +1396,12 @@ impl Bot {
         }
         let dt = (now - prev_time.time).abs();
         // settings of the player that clicked (individual P1/P2 settings)
-        let ps = self.conf.settings_for(player2);
+        let slot = match button {
+            Button::Jump => player2 as usize,
+            Button::Left => 2 + player2 as usize,
+            Button::Right => 4 + player2 as usize,
+        };
+        let ps = self.conf.settings_for(slot);
         let mut timings = ps.timings.clone();
         timings.sanitize();
         let click_type = ClickType::from_time(push, dt, &timings);
@@ -2267,23 +2279,22 @@ impl Bot {
 
     fn show_audio_window(&mut self, ui: &mut egui::Ui) {
         // individual P1/P2 settings were turned off: go back to the P1 values
-        if !self.conf.per_player && self.conf.editing_p2 {
-            self.conf.edit_player(false);
+        if !self.conf.per_player && self.conf.editing_slot != 0 {
+            self.conf.edit_slot(0);
         }
         ui.horizontal(|ui| {
             help_text(
                 ui,
-                "Choose which player's settings you are editing below (pitch, timings, \
+                "Choose whose settings you are editing below: P1/P2 = jump, L1/L2 = platformer left, R1/R2 = platformer right (pitch, timings, \
                 volume, spam volume, ignored clicks, speed).\n\
                 Turn it off in Options > \"Individual P1/P2 settings\": both players then use the P1 settings",
                 |ui| {
                     ui.add_enabled_ui(self.conf.per_player, |ui| {
-                        let p2 = self.conf.editing_p2;
-                        if ui.selectable_label(!p2, "P1").clicked() {
-                            self.conf.edit_player(false);
-                        }
-                        if ui.selectable_label(p2, "P2").clicked() {
-                            self.conf.edit_player(true);
+                        for (i, name) in ["P1", "P2", "L1", "L2", "R1", "R2"].iter().enumerate() {
+                            let on = self.conf.editing_slot as usize == i;
+                            if ui.selectable_label(on, *name).clicked() {
+                                self.conf.edit_slot(i);
+                            }
                         }
                     });
                 },
