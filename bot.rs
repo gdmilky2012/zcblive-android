@@ -286,8 +286,8 @@ pub struct Preset {
     pub data: PresetData,
 }
 
-/// 0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2
-pub const SLOT_COUNT: usize = 6;
+/// 0 P1, 1 P2, 2 platformer (left and right of both players)
+pub const SLOT_COUNT: usize = 3;
 
 /// Everything that can be different for player 1 and player 2.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -448,7 +448,7 @@ impl Config {
     }
 
     /// the settings a click of the given slot uses
-    /// (0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2)
+    /// (0 P1, 1 P2, 2 platformer)
     pub fn settings_for(&mut self, slot: usize) -> PlayerSettings {
         if self.per_player && slot != self.editing_slot as usize {
             self.ensure_slots();
@@ -1421,8 +1421,7 @@ impl Bot {
         // settings of the player that clicked (individual P1/P2 settings)
         let slot = match button {
             Button::Jump => player2 as usize,
-            Button::Left => 2 + player2 as usize,
-            Button::Right => 4 + player2 as usize,
+            Button::Left | Button::Right => 2,
         };
         let ps = self.conf.settings_for(slot);
         let mut timings = ps.timings.clone();
@@ -2308,12 +2307,12 @@ impl Bot {
         ui.horizontal(|ui| {
             help_text(
                 ui,
-                "Choose whose settings you are editing below: P1/P2 = jump, L1/L2 = platformer left, R1/R2 = platformer right (pitch, timings, \
+                "Choose whose settings you are editing below: P1/P2 = jump, Plat. = all platformer buttons (left and right) (pitch, timings, \
                 volume, spam volume, ignored clicks, speed).\n\
                 Turn it off in Options > \"Individual P1/P2 settings\": both players then use the P1 settings",
                 |ui| {
                     ui.add_enabled_ui(self.conf.per_player, |ui| {
-                        for (i, name) in ["P1", "P2", "L1", "L2", "R1", "R2"].iter().enumerate() {
+                        for (i, name) in ["P1", "P2", "Plat."].iter().enumerate() {
                             let on = self.conf.editing_slot as usize == i;
                             if ui.selectable_label(on, *name).clicked() {
                                 self.conf.edit_slot(i);
