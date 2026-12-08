@@ -797,6 +797,8 @@ pub struct Bot {
     pub clickpack_db_open: bool,
     pub prev_scale_factor: f32,
     pub dead_timer: f32,
+    /// time of the last accepted push of the original player 1 / player 2 (before flipping)
+    pub last_push_orig: [f64; 2],
     pub dead_timer_limit: f32,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
@@ -852,6 +854,7 @@ impl Default for Bot {
             clickpack_db_open: false,
             prev_scale_factor: 1.0,
             dead_timer: f32::NAN,
+            last_push_orig: [f64::NEG_INFINITY; 2],
             dead_timer_limit: 0.0,
             devices: Arc::new(Mutex::new(vec![])),
         }
@@ -1366,6 +1369,21 @@ impl Bot {
         if self.clickpack.num_sounds == 0 || !self.is_in_level || !self.conf.enabled {
             return;
         }
+        // several fingers: the game clicks player 2 together with player 1 -> only one sound
+        // (checked on the original players, before the flip)
+        if matches!(button, Button::Jump) {
+            let t = self.time().max(1e-9);
+            let orig = player2 as usize;
+            if push {
+                if self.conf.ignore_p2_with_p1
+                    && orig == 1
+                    && (t - self.last_push_orig[0]).abs() < 0.03
+                {
+                    return;
+                }
+                self.last_push_orig[orig] = t;
+            }
+        }
         // the buttons the game re-sends while it respawns (buffered click) must not be flipped
         if self.conf.flip_p2_sound && self.level_start.elapsed().as_millis() > 150 {
             player2 = !player2;
@@ -1398,14 +1416,6 @@ impl Bot {
         let stale_push = push && prev_time.typ.is_click() && (now - prev_time.time).abs() > 0.3;
         if prev_time.typ.is_click() == push && !stale_push {
             return;
-        }
-        if self.conf.ignore_p2_with_p1 && push && player2 {
-            let p1 = self
-                .prev_times
-                .get_prev_time(button, false, self.conf.decouple_platformer);
-            if p1.typ.is_click() && (now - p1.time).abs() < 0.03 {
-                return;
-            }
         }
         let dt = (now - prev_time.time).abs();
         // settings of the player that clicked (individual P1/P2 settings)
