@@ -286,8 +286,8 @@ pub struct Preset {
     pub data: PresetData,
 }
 
-/// 0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2
-pub const SLOT_COUNT: usize = 6;
+/// 0 P1, 1 P2, 2 platformer (left and right of both players)
+pub const SLOT_COUNT: usize = 3;
 
 /// Everything that can be different for player 1 and player 2.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -427,6 +427,12 @@ pub struct Config {
     /// GD setting "Flip 2-Player Controls": swap player 1 / player 2 sounds
     #[serde(default)]
     pub flip_p2_sound: bool,
+    /// "Plat." chosen in "Select clickpack for": the clickpack goes to left 1/2 and right 1/2
+    #[serde(default)]
+    pub load_plat: bool,
+    /// a P2 click at the same moment as a P1 click (several fingers) makes no sound
+    #[serde(default = "true_value")]
+    pub ignore_p2_with_p1: bool,
     /// the settings of the player that is NOT shown in the menu
     #[serde(default)]
     pub slots: Vec<PlayerSettings>,
@@ -445,7 +451,7 @@ impl Config {
     }
 
     /// the settings a click of the given slot uses
-    /// (0 P1, 1 P2, 2 L1, 3 L2, 4 R1, 5 R2)
+    /// (0 P1, 1 P2, 2 platformer)
     pub fn settings_for(&mut self, slot: usize) -> PlayerSettings {
         if self.per_player && slot != self.editing_slot as usize {
             self.ensure_slots();
@@ -635,6 +641,8 @@ impl Default for Config {
             per_player: true,
             editing_slot: 0,
             flip_p2_sound: false,
+            load_plat: false,
+            ignore_p2_with_p1: true,
             slots: Vec::new(),
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
@@ -793,6 +801,10 @@ pub struct Bot {
     pub clickpack_db_open: bool,
     pub prev_scale_factor: f32,
     pub dead_timer: f32,
+    /// time of the last accepted push of the original player 1 / player 2 (before flipping)
+    pub last_push_orig: [f64; 2],
+    /// the test pad plays clicks: no flip / P2 filtering for those
+    pub testing: bool,
     pub dead_timer_limit: f32,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
@@ -848,6 +860,8 @@ impl Default for Bot {
             clickpack_db_open: false,
             prev_scale_factor: 1.0,
             dead_timer: f32::NAN,
+            last_push_orig: [f64::NEG_INFINITY; 2],
+            testing: false,
             dead_timer_limit: 0.0,
             devices: Arc::new(Mutex::new(vec![])),
         }
@@ -1307,7 +1321,22 @@ impl Bot {
         //        t.typ = ClickType::None;
         //    }
         //}
-        self.prev_times = ClickTimes::default();
+        // a button that is still held through the death keeps its state: the buffered
+        // press of the respawn is then no new click (the sound just goes on)
+        let mut held = ClickTimes::default();
+        for (new, old) in [
+            (&mut held.jump, &self.prev_times.jump),
+            (&mut held.left, &self.prev_times.left),
+            (&mut held.right, &self.prev_times.right),
+        ] {
+            for (n, o) in new.iter_mut().zip(old.iter()) {
+                if o.typ.is_click() {
+                    n.time = 0.0;
+                    n.typ = o.typ;
+                }
+            }
+        }
+        self.prev_times = held;
         self.dead_timer = f32::NAN;
     }
 
@@ -1362,7 +1391,24 @@ impl Bot {
         if self.clickpack.num_sounds == 0 || !self.is_in_level || !self.conf.enabled {
             return;
         }
-        if self.conf.flip_p2_sound {
+        // several fingers: the game clicks player 2 together with player 1 -> only one sound
+        // (checked on the original players, before the flip)
+        if matches!(button, Button::Jump) && !self.testing {
+            let t = self.time().max(1e-9);
+            let orig = player2 as usize;
+            if push {
+                if self.conf.ignore_p2_with_p1
+                    && orig == 1
+                    && (t - self.last_push_orig[0]).abs() < 0.03
+                {
+                    return;
+                }
+                self.last_push_orig[orig] = t;
+            }
+        }
+        // the buttons the game re-sends while it respawns (buffered click) must not be flipped
+        let respawning = self.playlayer_time >= 0.0 && self.level_start.elapsed().as_millis() <= 150;
+        if self.conf.flip_p2_sound && !self.testing && !respawning {
             player2 = !player2;
         }
         #[cfg(not(feature = "geode"))]
@@ -1398,8 +1444,7 @@ impl Bot {
         // settings of the player that clicked (individual P1/P2 settings)
         let slot = match button {
             Button::Jump => player2 as usize,
-            Button::Left => 2 + player2 as usize,
-            Button::Right => 4 + player2 as usize,
+            Button::Left | Button::Right => 2,
         };
         let ps = self.conf.settings_for(slot);
         let mut timings = ps.timings.clone();
@@ -2285,12 +2330,12 @@ impl Bot {
         ui.horizontal(|ui| {
             help_text(
                 ui,
-                "Choose whose settings you are editing below: P1/P2 = jump, L1/L2 = platformer left, R1/R2 = platformer right (pitch, timings, \
+                "Choose whose settings you are editing below: P1/P2 = jump, Plat. = all platformer buttons (left and right) (pitch, timings, \
                 volume, spam volume, ignored clicks, speed).\n\
                 Turn it off in Options > \"Individual P1/P2 settings\": both players then use the P1 settings",
                 |ui| {
                     ui.add_enabled_ui(self.conf.per_player, |ui| {
-                        for (i, name) in ["P1", "P2", "L1", "L2", "R1", "R2"].iter().enumerate() {
+                        for (i, name) in ["P1", "P2", "Plat."].iter().enumerate() {
                             let on = self.conf.editing_slot as usize == i;
                             if ui.selectable_label(on, *name).clicked() {
                                 self.conf.edit_slot(i);
@@ -2399,6 +2444,14 @@ impl Bot {
                         &mut self.conf.force_player2_sounds,
                         "Force playing player 2 sounds",
                     );
+                },
+            );
+            help_text(
+                ui,
+                "When you tap with more than one finger the game also clicks player 2 at the same moment: \
+                that P2 click makes no sound",
+                |ui| {
+                    ui.checkbox(&mut self.conf.ignore_p2_with_p1, "No P2 click together with P1");
                 },
             );
             help_text(
@@ -2696,6 +2749,21 @@ impl Bot {
         self.conf.play_noise = prev_play_noise;
     }
 
+    unsafe fn env_update_for(env: ClickpackEnv, load_for: LoadClickpackFor) {
+        if load_for == LoadClickpackFor::Left1 && BOT.conf.load_plat {
+            for l in [
+                LoadClickpackFor::Left1,
+                LoadClickpackFor::Left2,
+                LoadClickpackFor::Right1,
+                LoadClickpackFor::Right2,
+            ] {
+                BOT.env.update(env.clone(), l);
+            }
+        } else {
+            BOT.env.update(env, load_for);
+        }
+    }
+
     fn load_clickpack_thread(
         err_fn: impl Fn(anyhow::Error),
         dir: &Path,
@@ -2710,13 +2778,25 @@ impl Bot {
             } else {
                 BOT.stop_noise();
             }
-            let _ = BOT
-                .clickpack
-                .load_from_path(dir, load_for, system)
-                .map_err(|e| {
-                    log::error!("failed to load clickpack: {e}");
-                    err_fn(e);
-                });
+            let targets = if load_for == LoadClickpackFor::Left1 && BOT.conf.load_plat {
+                vec![
+                    LoadClickpackFor::Left1,
+                    LoadClickpackFor::Left2,
+                    LoadClickpackFor::Right1,
+                    LoadClickpackFor::Right2,
+                ]
+            } else {
+                vec![load_for]
+            };
+            for target in targets {
+                let _ = BOT
+                    .clickpack
+                    .load_from_path(dir, target, system)
+                    .map_err(|e| {
+                        log::error!("failed to load clickpack: {e}");
+                        err_fn(e);
+                    });
+            }
             BOT.play_noise();
             is_loading_clickpack.store(false, Ordering::Relaxed);
         }
@@ -3015,7 +3095,9 @@ impl Bot {
     fn test_action(&mut self, player2: bool, push: bool) {
         let was = self.is_in_level;
         self.is_in_level = true;
+        self.testing = true;
         unsafe { self.on_action(Button::Jump, player2, push) };
+        self.testing = false;
         self.is_in_level = was;
     }
 
@@ -3127,7 +3209,7 @@ impl Bot {
                                 load_for,
                                 *system,
                             );
-                            unsafe { BOT.env.update(ClickpackEnv::Name(dirname_moved), load_for) };
+                            unsafe { Self::env_update_for(ClickpackEnv::Name(dirname_moved), load_for) };
                         });
                     }
                 }
@@ -3171,7 +3253,7 @@ impl Bot {
                             *system,
                         );
                         unsafe {
-                            BOT.env.update(ClickpackEnv::Path(dir), load_for);
+                            Self::env_update_for(ClickpackEnv::Path(dir), load_for);
                         }
                     });
                 }
@@ -3194,25 +3276,31 @@ impl Bot {
             help_text(
                 ui,
                 "Choose a player to load the clickpack for.\n\
-                E.g. if you choose Left1, the clickpack will be used for platformer sounds",
+                E.g. if you choose Plat., the clickpack will be used for all platformer sounds (left and right)",
                 |ui| {
                     egui::ComboBox::new("select_clickpack_for_combobox", "")
-                        .selected_text(format!("{:?}", self.conf.load_clickpack_for))
+                        .selected_text(if self.conf.load_plat { "Plat.".to_string() } else { format!("{:?}", self.conf.load_clickpack_for) })
                         .show_ui(ui, |ui| {
                             for load_for in [
                                 LoadClickpackFor::All,
                                 LoadClickpackFor::Player1,
                                 LoadClickpackFor::Player2,
-                                LoadClickpackFor::Left1,
-                                LoadClickpackFor::Left2,
-                                LoadClickpackFor::Right1,
-                                LoadClickpackFor::Right2,
                             ] {
-                                ui.selectable_value(
-                                    &mut self.conf.load_clickpack_for,
-                                    load_for,
-                                    format!("{load_for:?}"),
-                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut self.conf.load_clickpack_for,
+                                        load_for,
+                                        format!("{load_for:?}"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.conf.load_plat = false;
+                                }
+                            }
+                            let plat = self.conf.load_plat;
+                            if ui.selectable_label(plat, "Plat.").clicked() {
+                                self.conf.load_plat = true;
+                                self.conf.load_clickpack_for = LoadClickpackFor::Left1;
                             }
                         });
                 },
