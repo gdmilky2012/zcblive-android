@@ -422,11 +422,6 @@ unsafe extern "C" fn zcblive_menu_clicks() -> bool {
 }
 
 #[no_mangle]
-unsafe extern "C" fn zcblive_touch_clicks() -> bool {
-    guard(false, || BOT.conf.touch_clicks)
-}
-
-#[no_mangle]
 unsafe extern "C" fn zcblive_do_use_alternate_hook() -> bool {
     guard(false, || BOT.conf.use_alternate_hook)
 }

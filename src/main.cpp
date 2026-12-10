@@ -6,8 +6,6 @@
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/UILayer.hpp>
-#include <set>
 #ifdef GEODE_IS_IOS
 #include <Geode/ui/OverlayManager.hpp>
 #endif
@@ -110,7 +108,6 @@ void zcblive_on_death();
 bool zcblive_do_force_player2_sounds();
 bool zcblive_do_use_alternate_hook();
 bool zcblive_menu_clicks();
-bool zcblive_touch_clicks();
 void zcblive_on_update(float dt);
 
 #ifdef GEODE_IS_WINDOWS
@@ -526,57 +523,9 @@ static void menuClick(PlayerObject* player, PlayerButton button, bool push) {
 	::handleAction(static_cast<int>(button), true, push, nullptr);
 }
 
-// "Click sounds from touches": normal (non-platformer) levels play the sounds from the screen touches
-static bool touchMode() {
-	if (!zcblive_touch_clicks()) return false;
-	auto pl = PlayLayer::get();
-	return pl && pl->m_player1 && !pl->m_player1->m_isPlatformer;
-}
-
-static std::set<int> g_touchIds;
-
-static void touchAction(CCTouch* touch, bool push) {
-	auto pl = PlayLayer::get();
-	if (!pl) return;
-	bool p2 = false;
-	if (pl->m_levelSettings->m_twoPlayerMode) {
-		// left half = player 1, right half = player 2 (the "Flip P2 control" option swaps them)
-		p2 = touch->getLocation().x >= CCDirector::get()->getWinSize().width / 2.f;
-	}
-	zcblive_set_is_in_level(true);
-	zcblive_set_playlayer_time(pl->m_currentTime);
-	::handleAction(static_cast<int>(PlayerButton::Jump), !p2, push, pl);
-}
-
-class $modify(ZcbTouchUILayer, UILayer) {
-	bool ccTouchBegan(CCTouch* touch, CCEvent* event) {
-		if (touchMode()) {
-			bool first = g_touchIds.empty();
-			g_touchIds.insert(touch->getID());
-			if (first) touchAction(touch, true);
-		}
-		return UILayer::ccTouchBegan(touch, event);
-	}
-
-	void ccTouchEnded(CCTouch* touch, CCEvent* event) {
-		if (g_touchIds.erase(touch->getID()) && g_touchIds.empty() && touchMode()) {
-			touchAction(touch, false);
-		}
-		UILayer::ccTouchEnded(touch, event);
-	}
-
-	void ccTouchCancelled(CCTouch* touch, CCEvent* event) {
-		if (g_touchIds.erase(touch->getID()) && g_touchIds.empty() && touchMode()) {
-			touchAction(touch, false);
-		}
-		UILayer::ccTouchCancelled(touch, event);
-	}
-};
-
 // clang-format off
 class $modify(PlayerObject) {
 	void handlePushOrRelease(PlayerButton button, bool push) {
-		if (button == PlayerButton::Jump && touchMode()) return; // the touches play the sounds
 		auto playLayer = PlayLayer::get();
 		if (playLayer == nullptr && LevelEditorLayer::get() == nullptr) {
 			zcblive_set_is_in_level(false);
@@ -630,7 +579,7 @@ class $modify(GJBaseGameLayer) {
 		bool is_invalid = playLayer && ((button == 2 || button == 3)
 				&& !(player1 && playLayer->m_player1->m_isPlatformer)
 				&& !(!player1 && playLayer->m_player2->m_isPlatformer));
-		if (!is_invalid && !(button == 1 && touchMode())) {
+		if (!is_invalid) {
 			::handleAction(button, player1, push, playLayer);
 		}
 

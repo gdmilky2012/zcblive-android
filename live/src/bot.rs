@@ -380,9 +380,6 @@ pub struct Config {
     /// other mods like Eclipse or Megahack)
     #[serde(default = "bool::default")]
     pub menu_clicks: bool,
-    /// click sounds come from the screen touches (like typing), not from the game's player events
-    #[serde(default)]
-    pub touch_clicks: bool,
     #[serde(default = "bool::default")]
     pub play_noise_when_disabled: bool,
     #[serde(default = "IgnoredClickTypes::default")]
@@ -653,7 +650,6 @@ impl Default for Config {
             death_release_delay_neg: false,
             force_player2_sounds: false,
             menu_clicks: false,
-            touch_clicks: false,
             play_noise_when_disabled: false,
             ignored_click_types: IgnoredClickTypes::default(),
             use_ingame_time: false,
@@ -809,10 +805,6 @@ pub struct Bot {
     pub last_push_orig: [f64; 2],
     /// the test pad plays clicks: no flip / P2 filtering for those
     pub testing: bool,
-    /// buttons (jump / left / right, per player) that were held when the player died
-    pub respawn_held: [[bool; 2]; 3],
-    /// the re-press after a respawn was swallowed: the button counts as held, but any new press is a real one
-    pub respawn_swallowed: [[bool; 2]; 3],
     pub dead_timer_limit: f32,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
@@ -870,8 +862,6 @@ impl Default for Bot {
             dead_timer: f32::NAN,
             last_push_orig: [f64::NEG_INFINITY; 2],
             testing: false,
-            respawn_held: [[false; 2]; 3],
-            respawn_swallowed: [[false; 2]; 3],
             dead_timer_limit: 0.0,
             devices: Arc::new(Mutex::new(vec![])),
         }
@@ -1331,24 +1321,6 @@ impl Bot {
         //        t.typ = ClickType::None;
         //    }
         //}
-        // a button that is still held through the death is re-pressed by the game when it
-        // respawns: that one re-press makes no new sound. Everything else plays like normal
-        // typing, so spamming never goes quiet after a respawn.
-        self.respawn_swallowed = [[false; 2]; 3];
-        self.respawn_held = [
-            [
-                self.prev_times.jump[0].typ.is_click(),
-                self.prev_times.jump[1].typ.is_click(),
-            ],
-            [
-                self.prev_times.left[0].typ.is_click(),
-                self.prev_times.left[1].typ.is_click(),
-            ],
-            [
-                self.prev_times.right[0].typ.is_click(),
-                self.prev_times.right[1].typ.is_click(),
-            ],
-        ];
         self.prev_times = ClickTimes::default();
         self.dead_timer = f32::NAN;
     }
@@ -1443,49 +1415,13 @@ impl Bot {
 
         // never exactly 0 (a click at the very start of the level is still valid)
         let now = self.time().max(1e-9);
-        if push && !self.testing && self.level_start.elapsed().as_millis() <= 200 {
-            let idx = match button {
-                Button::Jump => 0,
-                Button::Left => 1,
-                Button::Right => 2,
-            };
-            if self.respawn_held[idx][player2 as usize] {
-                self.respawn_held[idx][player2 as usize] = false;
-                // no new sound, but the button counts as held so its release still plays
-                let slot = match button {
-                    Button::Jump => player2 as usize,
-                    Button::Left | Button::Right => 2,
-                };
-                let mut timings = self.conf.settings_for(slot).timings.clone();
-                timings.sanitize();
-                let typ = ClickType::from_time(true, 10.0, &timings);
-                self.prev_times.set_time(
-                    button,
-                    player2,
-                    ClickTime { time: now, typ },
-                    self.conf.decouple_platformer,
-                );
-                self.respawn_swallowed[idx][player2 as usize] = true;
-                return;
-            }
-        }
         let prev_time =
             self.prev_times
                 .get_prev_time(button, player2, self.conf.decouple_platformer);
         // If the release was missed (e.g. playtest stopped while holding the
         // button in the editor), accept a new push after 0.3s instead of
         // skipping every click.
-        let sw_idx = match button {
-            Button::Jump => 0,
-            Button::Left => 1,
-            Button::Right => 2,
-        };
-        // a press after a swallowed respawn press means the release was lost: it is a real click
-        let swallowed = self.respawn_swallowed[sw_idx][player2 as usize];
-        self.respawn_swallowed[sw_idx][player2 as usize] = false;
-        let stale_push = push
-            && prev_time.typ.is_click()
-            && (swallowed || (now - prev_time.time).abs() > 0.3);
+        let stale_push = push && prev_time.typ.is_click() && (now - prev_time.time).abs() > 0.3;
         if prev_time.typ.is_click() == push && !stale_push {
             return;
         }
@@ -2493,15 +2429,6 @@ impl Bot {
                         &mut self.conf.force_player2_sounds,
                         "Force playing player 2 sounds",
                     );
-                },
-            );
-            help_text(
-                ui,
-                "Click sounds follow your fingers instead of the game: a sound when you touch the screen and \
-                a release sound when you lift the finger, whatever happens in the level (death, respawn). \
-                Only for normal (non-platformer) levels. Clicks of bots / macros make no sound in this mode",
-                |ui| {
-                    ui.checkbox(&mut self.conf.touch_clicks, "Click sounds from touches");
                 },
             );
             help_text(
