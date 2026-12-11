@@ -803,6 +803,8 @@ pub struct Bot {
     pub dead_timer: f32,
     /// time of the last accepted push of the original player 1 / player 2 (before flipping)
     pub last_push_orig: [f64; 2],
+    /// buttons (jump / left / right x player) that were held when the level reset: their release still gets its sound
+    pub reset_held: [[bool; 2]; 3],
     /// the test pad plays clicks: no flip / P2 filtering for those
     pub testing: bool,
     pub dead_timer_limit: f32,
@@ -861,6 +863,7 @@ impl Default for Bot {
             prev_scale_factor: 1.0,
             dead_timer: f32::NAN,
             last_push_orig: [f64::NEG_INFINITY; 2],
+            reset_held: [[false; 2]; 3],
             testing: false,
             dead_timer_limit: 0.0,
             devices: Arc::new(Mutex::new(vec![])),
@@ -1301,6 +1304,7 @@ impl Bot {
         }
 
         self.prev_times = ClickTimes::default();
+        self.reset_held = [[false; 2]; 3];
         self.prev_pitch = 0.0;
         self.prev_volume = self.conf.volume_settings.global_volume;
         self.prev_spam_offset = 0.0;
@@ -1321,6 +1325,15 @@ impl Bot {
         //        t.typ = ClickType::None;
         //    }
         //}
+        for (bi, button) in [Button::Jump, Button::Left, Button::Right].into_iter().enumerate() {
+            for p2 in [false, true] {
+                self.reset_held[bi][p2 as usize] = self
+                    .prev_times
+                    .get_prev_time(button, p2, self.conf.decouple_platformer)
+                    .typ
+                    .is_click();
+            }
+        }
         self.prev_times = ClickTimes::default();
         self.dead_timer = f32::NAN;
     }
@@ -1415,9 +1428,27 @@ impl Bot {
 
         // never exactly 0 (a click at the very start of the level is still valid)
         let now = self.time().max(1e-9);
-        let prev_time =
+        let mut prev_time =
             self.prev_times
                 .get_prev_time(button, player2, self.conf.decouple_platformer);
+        // the button was held while the level reset (death + respawn): the game may not press it
+        // again, so its release would be dropped. Give that release its sound (no new click sound).
+        {
+            let bi = match button {
+                Button::Jump => 0,
+                Button::Left => 1,
+                Button::Right => 2,
+            };
+            if push {
+                self.reset_held[bi][player2 as usize] = false;
+            } else if !prev_time.typ.is_click() && self.reset_held[bi][player2 as usize] {
+                self.reset_held[bi][player2 as usize] = false;
+                prev_time = ClickTime {
+                    time: now - 10.0,
+                    typ: ClickType::Click,
+                };
+            }
+        }
         // If the release was missed (e.g. playtest stopped while holding the
         // button in the editor), accept a new push after 0.3s instead of
         // skipping every click.
