@@ -698,10 +698,21 @@ impl Config {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct ClickTime {
     time: f64,
     typ: ClickType,
+}
+
+impl Default for ClickTime {
+    // "no click yet" counts as a click a very long time ago. With time = 0 the first click after a
+    // respawn looked like a rapid click (soft/micro) and was dropped by the ignored click types.
+    fn default() -> Self {
+        Self {
+            time: -1.0e6,
+            typ: ClickType::default(),
+        }
+    }
 }
 
 #[derive(Default)]
