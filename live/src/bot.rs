@@ -1415,9 +1415,8 @@ impl Bot {
                 self.last_push_orig[orig] = t;
             }
         }
-        // the buttons the game re-sends while it respawns (buffered click) must not be flipped
-        let respawning = self.playlayer_time >= 0.0 && self.level_start.elapsed().as_millis() <= 150;
-        if self.conf.flip_p2_sound && !self.testing && !respawning {
+        // every click is flipped the same way, also the one the game re-sends right after a respawn
+        if self.conf.flip_p2_sound && !self.testing {
             player2 = !player2;
         }
         #[cfg(not(feature = "geode"))]
