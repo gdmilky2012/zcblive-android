@@ -499,10 +499,10 @@ void handleAction(int button, bool player1, bool push, PlayLayer* playLayer) {
     if (isGamePaused())
         return;
 #endif
-    zcblive_on_action(static_cast<uint8_t>(button),
-                      !player1 && playLayer &&
-                          (playLayer->m_levelSettings->m_twoPlayerMode ||
-                           zcblive_do_force_player2_sounds()),
+    // the raw player; the bot decides whether player 2 sounds exist (2-player level or "force")
+    bool twoPlayer = playLayer && playLayer->m_levelSettings->m_twoPlayerMode;
+    zcblive_on_action(static_cast<uint8_t>(button) | (twoPlayer ? 0x10 : 0),
+                      !player1 && playLayer,
                       push);
 }
 

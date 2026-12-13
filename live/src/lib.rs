@@ -370,10 +370,13 @@ unsafe extern "C" fn zcblive_on_action(button: u8, player2: bool, push: bool) {
     // newer game versions have more button values than jump/left/right (the
     // platformer pause sends value 5, for example): ignore them instead of
     // panicking, a panic disables the whole mod until the game is restarted
+    // bit 4 (0x10): the level is a 2-player level
+    let two_player = button & 0x10 != 0;
+    let button = button & 0x0f;
     if !(1..=3).contains(&button) {
         return;
     }
-    guard((), || BOT.on_action(Button::from_u8(button), player2, push));
+    guard((), || BOT.on_action(Button::from_u8(button), player2, push, two_player));
 }
 
 /// optional implementation

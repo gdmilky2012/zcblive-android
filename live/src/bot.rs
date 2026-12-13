@@ -430,9 +430,6 @@ pub struct Config {
     /// "Plat." chosen in "Select clickpack for": the clickpack goes to left 1/2 and right 1/2
     #[serde(default)]
     pub load_plat: bool,
-    /// a P2 click at the same moment as a P1 click (several fingers) makes no sound
-    #[serde(default = "true_value")]
-    pub ignore_p2_with_p1: bool,
     /// the settings of the player that is NOT shown in the menu
     #[serde(default)]
     pub slots: Vec<PlayerSettings>,
@@ -642,7 +639,6 @@ impl Default for Config {
             editing_slot: 0,
             flip_p2_sound: false,
             load_plat: false,
-            ignore_p2_with_p1: true,
             slots: Vec::new(),
             autosave_config: true,
             death_release_delay: death_release_delay_default(),
@@ -812,8 +808,6 @@ pub struct Bot {
     pub clickpack_db_open: bool,
     pub prev_scale_factor: f32,
     pub dead_timer: f32,
-    /// time of the last accepted push of the original player 1 / player 2 (before flipping)
-    pub last_push_orig: [f64; 2],
     /// buttons (jump / left / right x player) that were held when the level reset: their release still gets its sound
     pub reset_held: [[bool; 2]; 3],
     /// the test pad plays clicks: no flip / P2 filtering for those
@@ -873,7 +867,6 @@ impl Default for Bot {
             clickpack_db_open: false,
             prev_scale_factor: 1.0,
             dead_timer: f32::NAN,
-            last_push_orig: [f64::NEG_INFINITY; 2],
             reset_held: [[false; 2]; 3],
             testing: false,
             dead_timer_limit: 0.0,
@@ -1396,27 +1389,18 @@ impl Bot {
     }
 
     #[allow(unused_mut)]
-    pub unsafe fn on_action(&mut self, button: Button, mut player2: bool, push: bool) {
+    pub unsafe fn on_action(&mut self, button: Button, mut player2: bool, push: bool, two_player: bool) {
         if self.clickpack.num_sounds == 0 || !self.is_in_level || !self.conf.enabled {
             return;
         }
-        // several fingers: the game clicks player 2 together with player 1 -> only one sound
-        // (checked on the original players, before the flip)
-        if matches!(button, Button::Jump) && !self.testing {
-            let t = self.time().max(1e-9);
-            let orig = player2 as usize;
-            if push {
-                if self.conf.ignore_p2_with_p1
-                    && orig == 1
-                    && (t - self.last_push_orig[0]).abs() < 0.03
-                {
-                    return;
-                }
-                self.last_push_orig[orig] = t;
-            }
-        }
-        // every click is flipped the same way, also the one the game re-sends right after a respawn
-        if self.conf.flip_p2_sound && !self.testing {
+        // the buttons the game re-sends while it respawns (buffered click) must not be flipped
+        let respawning = self.playlayer_time >= 0.0 && self.level_start.elapsed().as_millis() <= 150;
+        // player 2 sounds exist in 2-player levels, or everywhere when "Force playing player 2 sounds"
+        // is on. Otherwise every click is a player 1 click (and there is nothing to flip).
+        let can_p2 = two_player || self.conf.force_player2_sounds || self.testing;
+        if !can_p2 {
+            player2 = false;
+        } else if self.conf.flip_p2_sound && !self.testing && !respawning {
             player2 = !player2;
         }
         #[cfg(not(feature = "geode"))]
@@ -2463,21 +2447,14 @@ impl Bot {
             );
             help_text(
                 ui,
-                "Plays player 2 sounds outside 2-player levels.\n\
+                "Plays player 2 sounds outside 2-player levels (player 2 clicks and, with Flip P2 control, player 1 clicks).\n\
+                When off, only player 1 sounds play outside 2-player levels; in 2-player levels player 2 sounds always play.\n\
                 This will not have any effect if you use alternate hook!",
                 |ui| {
                     ui.checkbox(
                         &mut self.conf.force_player2_sounds,
                         "Force playing player 2 sounds",
                     );
-                },
-            );
-            help_text(
-                ui,
-                "When you tap with more than one finger the game also clicks player 2 at the same moment: \
-                that P2 click makes no sound",
-                |ui| {
-                    ui.checkbox(&mut self.conf.ignore_p2_with_p1, "No P2 click together with P1");
                 },
             );
             help_text(
@@ -3122,7 +3099,7 @@ impl Bot {
         let was = self.is_in_level;
         self.is_in_level = true;
         self.testing = true;
-        unsafe { self.on_action(Button::Jump, player2, push) };
+        unsafe { self.on_action(Button::Jump, player2, push, true) };
         self.testing = false;
         self.is_in_level = was;
     }
