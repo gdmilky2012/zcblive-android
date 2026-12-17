@@ -1,44 +1,32 @@
-#![doc = include_str!("../README.md")]
-
 use egui::Color32;
 use egui_extras::{Column, TableBuilder};
 use fuzzy_matcher::FuzzyMatcher;
 use humansize::{format_size, DECIMAL};
 use indexmap::IndexMap;
 use std::{
-    collections::HashMap,
+    io::Cursor,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use zip::read::root_dir_common_filter;
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::Cursor;
 
 const DATABASE_URL: &str = "https://raw.githubusercontent.com/zeozeozeo/clickpack-db/main/db.json";
-#[cfg(target_arch = "wasm32")]
-const WEB_CORS_REP: &str = "https://db.ruikasa.lol/out/";
 
 #[cfg(not(feature = "live"))]
 const TEMP_DIRNAME: &str = "zcb-clickpackdb";
 
-// url, is_post
-type RequestFn = dyn Fn(&str, bool) -> Result<Vec<u8>, String> + Sync;
+type RequestFn = dyn Fn(&str) -> Result<Vec<u8>, String> + Sync;
 
 #[cfg(not(feature = "live"))]
 type PickFolderFn = dyn Fn() -> Option<PathBuf> + Sync;
 
 #[derive(Clone, Default, Debug)]
-pub enum DownloadStatus {
+enum DownloadStatus {
     #[default]
     NotDownloaded,
     Downloading,
     Downloaded {
         path: PathBuf,
         do_select: bool,
-        #[cfg(target_arch = "wasm32")]
-        data: Option<Vec<u8>>,
     },
     Error(String),
 }
@@ -48,23 +36,16 @@ pub struct Database {
     pub updated_at_unix: i64,
     #[serde(rename = "clickpacks")]
     pub entries: IndexMap<String, Entry>,
-    /// Hiatus URL, usually "https://hiatus.zeo.lol"
-    pub hiatus: String,
 }
 
 #[derive(serde::Deserialize, Clone)]
 pub struct Entry {
-    pub size: usize,
-    pub uncompressed_size: usize,
-    pub has_noise: bool,
-    pub url: String,
-    #[serde(skip)]
-    pub dwn_status: DownloadStatus,
-    #[serde(skip)]
-    pub downloads: u32,
-    // this is a String so we don't have to call to_string each time we draw the table
-    #[serde(skip)]
-    pub downloads_str: String,
+    size: usize,
+    uncompressed_size: usize,
+    has_noise: bool,
+    url: String,
+    #[serde(skip_deserializing)]
+    dwn_status: DownloadStatus,
 }
 
 #[derive(Default, Clone)]
@@ -115,7 +96,7 @@ impl ClickpackDb {
     }
 }
 
-#[cfg(all(not(feature = "live"), not(target_arch = "wasm32")))]
+#[cfg(not(feature = "live"))]
 pub fn cleanup() {
     log::info!("cleaning up temp directories...");
     let mut temp_dir = std::env::temp_dir();
@@ -162,121 +143,24 @@ impl ClickpackDb {
         req_fn: &'static RequestFn,
     ) {
         log::info!("loading database from {DATABASE_URL}");
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(move || match req_fn(DATABASE_URL, false) {
+        std::thread::spawn(move || match req_fn(DATABASE_URL) {
             Ok(body) => {
-                Self::handle_db_response(db, status, body, req_fn);
+                *db.write().unwrap() = match serde_json::from_slice(&body) {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        log::error!("failed to parse database: {e}");
+                        *status.write().unwrap() = Status::Error(e.to_string());
+                        return;
+                    }
+                };
+                log::info!("loaded {} entries", db.read().unwrap().entries.len());
+                *status.write().unwrap() = Status::Loaded { did_filter: false };
             }
             Err(e) => {
                 log::error!("failed to GET database: {e}");
                 *status.write().unwrap() = Status::Error(e.to_string());
             }
         });
-
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            match reqwest::get(DATABASE_URL).await {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(body) => {
-                        Self::handle_db_response(db, status, body.to_vec(), req_fn);
-                    }
-                    Err(e) => {
-                        log::error!("failed to get bytes from database response: {e}");
-                        *status.write().unwrap() = Status::Error(e.to_string());
-                    }
-                },
-                Err(e) => {
-                    log::error!("failed to GET database: {e}");
-                    *status.write().unwrap() = Status::Error(e.to_string());
-                }
-            }
-        });
-    }
-
-    fn handle_db_response(
-        db: Arc<RwLock<Database>>,
-        status: Arc<RwLock<Status>>,
-        body: Vec<u8>,
-        req_fn: &'static RequestFn,
-    ) {
-        *db.write().unwrap() = match serde_json::from_slice(&body) {
-            Ok(entries) => entries,
-            Err(e) => {
-                log::error!("failed to parse database: {e}");
-                *status.write().unwrap() = Status::Error(e.to_string());
-                return;
-            }
-        };
-        let hiatus_url;
-        {
-            let db_lock = db.read().unwrap();
-            hiatus_url = db_lock.hiatus.clone();
-            log::info!(
-                "loaded {} entries, hiatus url: {}",
-                db_lock.entries.len(),
-                hiatus_url,
-            );
-        }
-        *status.write().unwrap() = Status::Loaded { did_filter: false };
-
-        // now load downloads from hiatus
-        Self::load_hiatus(db, status, hiatus_url, req_fn);
-    }
-
-    #[allow(unused_variables)] // wasm
-    fn load_hiatus(
-        db: Arc<RwLock<Database>>,
-        status: Arc<RwLock<Status>>,
-        hiatus_url: String,
-        req_fn: &'static RequestFn,
-    ) {
-        let downloads_endpoint = hiatus_url.clone() + "/downloads/all";
-
-        #[cfg(not(target_arch = "wasm32"))]
-        match req_fn(&downloads_endpoint, false) {
-            Ok(body) => Self::handle_hiatus_response(db, status, body),
-            Err(e) => log::error!("failed to GET {downloads_endpoint} (hiatus): {e}"),
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            match reqwest::get(&downloads_endpoint).await {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(body) => Self::handle_hiatus_response(db, status, body.to_vec()),
-                    Err(e) => log::error!("failed to get bytes from hiatus response: {e}"),
-                },
-                Err(e) => log::error!("failed to GET {downloads_endpoint} (hiatus): {e}"),
-            }
-        });
-    }
-
-    fn handle_hiatus_response(
-        db: Arc<RwLock<Database>>,
-        status: Arc<RwLock<Status>>,
-        body: Vec<u8>,
-    ) {
-        let downloads: HashMap<String, u32> = match serde_json::from_slice(&body) {
-            Ok(entries) => entries,
-            Err(e) => {
-                log::error!("failed to parse hiatus downloads: {e}");
-                return;
-            }
-        };
-
-        // update entries w/ downloads
-        let mut db_lock = db.write().unwrap();
-        for (name, downloads) in downloads {
-            if downloads == 0 {
-                continue; // shouldn't happen
-            }
-            if let Some(entry) = db_lock.entries.get_mut(&name) {
-                entry.downloads = downloads;
-                entry.downloads_str = downloads.to_string();
-            }
-        }
-
-        // reload sorting
-        *status.write().unwrap() = Status::Loaded { did_filter: false };
     }
 
     fn update_filtered_entries(&mut self) {
@@ -297,15 +181,9 @@ impl ClickpackDb {
             });
         }
 
-        // sort by most downloads
-        self.filtered_entries
-            .sort_by(|_, v1, _, v2| v2.downloads.cmp(&v1.downloads));
-
         // fuzzy sort with search query
         if !self.search_query.is_empty() {
             let matcher = fuzzy_matcher::skim::SkimMatcherV2::default();
-            self.filtered_entries
-                .retain(|k, _| matcher.fuzzy_match(k, &self.search_query).is_some());
             self.filtered_entries.sort_by_cached_key(|k, _| {
                 std::cmp::Reverse(matcher.fuzzy_match(k, &self.search_query).unwrap_or(0))
             });
@@ -319,8 +197,6 @@ impl ClickpackDb {
                 *status = DownloadStatus::Downloaded {
                     path: path.clone(),
                     do_select: false,
-                    #[cfg(target_arch = "wasm32")]
-                    data: None,
                 };
             } else {
                 *status = DownloadStatus::NotDownloaded;
@@ -402,7 +278,6 @@ impl ClickpackDb {
         );
     }
 
-    #[allow(unused_variables)] // wasm
     fn download_entry(
         &mut self,
         mut entry: Entry,
@@ -410,121 +285,28 @@ impl ClickpackDb {
         req_fn: &'static RequestFn,
         path: PathBuf,
         do_select: bool,
-        hiatus_url: String,
     ) {
         log::info!("downloading entry \"{name}\" to path {path:?}");
         let pending_update = self.pending_update.clone();
-
-        #[cfg(not(target_arch = "wasm32"))]
+        // path.push(&name);
         std::thread::spawn(move || {
-            match req_fn(&entry.url, false) {
-                Ok(body) => Self::handle_download_entry(
-                    entry.clone(),
-                    name.clone(),
-                    path,
-                    do_select,
-                    body,
-                    pending_update.clone(),
-                ),
+            match req_fn(&entry.url) {
+                Ok(body) => {
+                    log::debug!("body length: {} bytes, extracting zip", body.len());
+                    if let Err(e) = zip_extract::extract(Cursor::new(body), &path, true) {
+                        log::error!("failed to extract zip to {path:?}: {e}");
+                        entry.dwn_status = DownloadStatus::Error(e.to_string());
+                    } else {
+                        log::info!("successfully extracted zip to {path:?}");
+                        entry.dwn_status = DownloadStatus::Downloaded { path, do_select };
+                    }
+                }
                 Err(e) => {
                     entry.dwn_status = DownloadStatus::Error(e);
-                    pending_update.write().unwrap().insert(name.clone(), entry);
                 }
             }
-            Self::increment_download_counter(hiatus_url, name, req_fn);
+            pending_update.write().unwrap().insert(name, entry);
         });
-
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            // cors hack
-            let url = if entry
-                .url
-                .starts_with("https://github.com/zeozeozeo/clickpack-db/raw/main/out/")
-            {
-                format!(
-                    "{}{}",
-                    WEB_CORS_REP,
-                    &entry.url["https://github.com/zeozeozeo/clickpack-db/raw/main/out/".len()..]
-                )
-            } else {
-                entry.url.clone()
-            };
-            match reqwest::get(&url).await {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(body) => Self::handle_download_entry(
-                        entry.clone(),
-                        name.clone(),
-                        path,
-                        do_select,
-                        body.to_vec(),
-                        pending_update.clone(),
-                    ),
-                    Err(e) => {
-                        entry.dwn_status = DownloadStatus::Error(e.to_string());
-                        pending_update.write().unwrap().insert(name.clone(), entry);
-                    }
-                },
-                Err(e) => {
-                    entry.dwn_status = DownloadStatus::Error(e.to_string());
-                    pending_update.write().unwrap().insert(name.clone(), entry);
-                }
-            }
-            // TODO: wasm Self::increment_download_counter(hiatus_url, name, req_fn);
-        });
-    }
-
-    fn handle_download_entry(
-        mut entry: Entry,
-        name: String,
-        path: PathBuf,
-        do_select: bool,
-        body: Vec<u8>,
-        pending_update: Arc<RwLock<IndexMap<String, Entry>>>,
-    ) {
-        log::debug!("body length: {} bytes (zip)", body.len());
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut archive = match zip::ZipArchive::new(Cursor::new(&body)) {
-                Ok(a) => a,
-                Err(e) => {
-                    log::error!("failed to read zip: {e}");
-                    entry.dwn_status = DownloadStatus::Error(e.to_string());
-                    pending_update.write().unwrap().insert(name, entry);
-                    return;
-                }
-            };
-            if let Err(e) = archive.extract_unwrapped_root_dir(&path, root_dir_common_filter) {
-                log::error!("failed to extract zip to {path:?}: {e}");
-                entry.dwn_status = DownloadStatus::Error(e.to_string());
-            } else {
-                log::info!("successfully extracted zip to {path:?}");
-                entry.dwn_status = DownloadStatus::Downloaded { path, do_select };
-            }
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            entry.dwn_status = DownloadStatus::Downloaded {
-                path,
-                do_select,
-                data: Some(body),
-            };
-        }
-
-        pending_update.write().unwrap().insert(name, entry);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn increment_download_counter(hiatus_url: String, name: String, req_fn: &'static RequestFn) {
-        let inc_endpoint = hiatus_url + "/inc/" + urlencoding::encode(&name).as_ref();
-        match req_fn(&inc_endpoint, true /* POST */) {
-            Ok(_) => {
-                log::info!("incremented download counter for {name}");
-            }
-            Err(e) => {
-                log::error!("failed to increment download counter for {name}: {e}");
-            }
-        }
     }
 
     fn refresh_button(&mut self, ui: &mut egui::Ui) {
@@ -596,14 +378,8 @@ impl ClickpackDb {
                     row.col(|ui| {
                         ui.horizontal(|ui| {
                             ui.style_mut().spacing.item_spacing.x = 5.0;
-                            ui.add(egui::Label::new(name.replace('_', " ")).wrap());
-                            if entry.downloads != 0 {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Label::new(&entry.downloads_str).wrap(),
-                                )
-                                .on_disabled_hover_text("Number of downloads");
-                            }
+                            ui.add(egui::Label::new(name.replace('_', " ")).wrap(true));
+                            ui.style_mut().spacing.item_spacing.x = 5.0;
                             if entry.has_noise {
                                 ui.colored_label(Color32::KHAKI, "🎧")
                                     .on_hover_text("This clickpack has a noise file")
@@ -648,7 +424,6 @@ impl ClickpackDb {
         }
     }
 
-    #[allow(unused_variables)] // wasm
     fn manage_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -674,7 +449,7 @@ impl ClickpackDb {
             ui.add_space(14.0);
             match entry.dwn_status {
                 DownloadStatus::NotDownloaded => {
-                    #[cfg(all(not(feature = "live"), not(target_arch = "wasm32")))]
+                    #[cfg(not(feature = "live"))]
                     {
                         ui.style_mut().spacing.item_spacing.x = 5.0;
                         if ui
@@ -682,21 +457,14 @@ impl ClickpackDb {
                             .on_hover_text("Download this clickpack into a new folder")
                             .clicked()
                         {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let path = pick_folder();
-                            #[cfg(target_arch = "wasm32")]
-                            let path = Some(std::path::PathBuf::from("wasm_memory"));
-
-                            if let Some(path) = path {
+                            if let Some(path) = pick_folder() {
                                 set_status!(DownloadStatus::Downloading);
-                                let hiatus_url = self.db.read().unwrap().hiatus.clone();
                                 self.download_entry(
                                     entry.clone(),
                                     name.clone(),
                                     req_fn,
                                     path,
                                     false,
-                                    hiatus_url,
                                 );
                             }
                         }
@@ -720,11 +488,7 @@ impl ClickpackDb {
                         let mut new_name = name.clone();
                         #[cfg(not(feature = "live"))]
                         let mut path = {
-                            #[cfg(not(target_arch = "wasm32"))]
                             let mut path = std::env::temp_dir();
-                            #[cfg(target_arch = "wasm32")]
-                            let mut path = PathBuf::from("wasm_memory");
-
                             path.push(TEMP_DIRNAME);
                             path.push(&new_name);
                             path
@@ -741,13 +505,11 @@ impl ClickpackDb {
                             path.push(&new_name);
                         }
 
-                        #[cfg(not(target_arch = "wasm32"))]
                         let _ = std::fs::create_dir_all(&path)
                             .map_err(|e| log::error!("create_dir_all failed: {e}"));
 
                         // download clickpack zip & extract it
-                        let hiatus_url = self.db.read().unwrap().hiatus.clone();
-                        self.download_entry(entry.clone(), name, req_fn, path, true, hiatus_url);
+                        self.download_entry(entry.clone(), name, req_fn, path, true);
                     }
                 }
                 DownloadStatus::Downloading => {
@@ -757,12 +519,10 @@ impl ClickpackDb {
                 DownloadStatus::Downloaded {
                     ref path,
                     do_select,
-                    #[cfg(target_arch = "wasm32")]
-                    ref data,
                 } => {
                     ui.style_mut().spacing.item_spacing.x = 5.0;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if ui.button("📂 Open folder").clicked() {
+                    #[cfg(not(feature = "live"))]
+                    if ui.button("Open folder").clicked() {
                         if let Err(e) = open::that(path) {
                             log::error!("failed to open folder {path:?}: {e}");
                         }
@@ -777,8 +537,6 @@ impl ClickpackDb {
                             set_status!(DownloadStatus::Downloaded {
                                 path: path.clone(),
                                 do_select: false,
-                                #[cfg(target_arch = "wasm32")]
-                                data: data.clone(),
                             });
                         }
                         log::info!("selecting clickpack {path:?}");
