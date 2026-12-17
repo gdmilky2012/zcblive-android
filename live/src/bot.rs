@@ -3476,6 +3476,12 @@ impl Bot {
             .open(&mut self.clickpack_db_open)
             .show(ctx, |ui| {
                 self.clickpack_db.show(ui, &ureq_get);
+                // the phone keyboard has to know the text of the search field, otherwise it
+                // starts with an empty field and Backspace does nothing on the old text
+                #[cfg(mobile)]
+                if let Some(text) = self.clickpack_db.focused_search_text() {
+                    egui_gl_hook::set_focused_text(text);
+                }
                 if let Some(select_path) =
                     std::mem::replace(&mut self.clickpack_db.select_clickpack, None)
                 {
