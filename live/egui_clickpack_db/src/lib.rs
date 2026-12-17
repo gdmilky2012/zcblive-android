@@ -319,6 +319,7 @@ impl ClickpackDb {
                 *status = DownloadStatus::Downloaded {
                     path: path.clone(),
                     do_select: false,
+                    #[cfg(target_arch = "wasm32")]
                     data: None,
                 };
             } else {
