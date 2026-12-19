@@ -439,6 +439,24 @@ fn one_f64() -> f64 {
     1.0
 }
 
+/// The last clickpack load: (counter, what it was loaded for, name). Every load bumps the counter, so
+/// the preset of a clickpack is applied even when the same clickpack is loaded again (for the other player).
+/// set by the clickpack buttons of the menu (not by the load at startup)
+static UI_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+static LAST_LOAD: std::sync::Mutex<(u64, LoadClickpackFor, String, bool)> =
+    std::sync::Mutex::new((0, LoadClickpackFor::All, String::new(), false));
+
+/// settings slot (0 P1, 1 P2, 2 platformer) a clickpack load belongs to; `None` = the slot shown in the menu
+fn slot_for_load(load_for: LoadClickpackFor) -> Option<usize> {
+    match load_for {
+        LoadClickpackFor::All => None,
+        LoadClickpackFor::Player1 => Some(0),
+        LoadClickpackFor::Player2 => Some(1),
+        _ => Some(2),
+    }
+}
+
 impl Config {
     fn ensure_slots(&mut self) {
         while self.slots.len() < SLOT_COUNT {
@@ -567,6 +585,40 @@ impl Config {
             }
         };
         self.apply_preset_data(&data);
+    }
+
+    /// Applies preset data to one player slot. The slot that is shown in the menu holds its values in
+    /// the top level of the config, the others in `slots`.
+    pub fn apply_preset_to_slot(&mut self, slot: usize, d: &PresetData) {
+        let slot = slot.min(SLOT_COUNT - 1);
+        if !self.per_player || slot == self.editing_slot as usize {
+            self.apply_preset_data(d);
+            return;
+        }
+        self.ensure_slots();
+        let s = &mut self.slots[slot];
+        s.pitch_enabled = d.pitch_enabled;
+        s.pitch = d.pitch.clone();
+        s.timings = d.timings.clone();
+        s.volume_settings = d.volume_settings.clone();
+        s.click_speedhack = d.click_speedhack;
+        s.ignored_click_types = d.ignored_click_types.clone();
+    }
+
+    /// Like `load_preset`, but for the given player slot.
+    pub fn load_preset_for(&mut self, name: &str, idx: usize, slot: usize) {
+        let stamp = self.next_stamp();
+        let data = {
+            let slots = self.preset_slots(name);
+            match slots.get_mut(idx).and_then(|p| p.as_mut()) {
+                Some(p) => {
+                    p.stamp = stamp;
+                    p.data.clone()
+                }
+                None => return,
+            }
+        };
+        self.apply_preset_to_slot(slot, &data);
     }
 
     /// Index of the most recent preset of a clickpack.
@@ -783,6 +835,8 @@ pub struct Bot {
     pub delete_result: Arc<Mutex<Option<(usize, usize)>>>,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
+    /// last clickpack load (see `LAST_LOAD`) whose preset was handled
+    pub seen_load: u64,
     pub test_pad_down: [bool; 2],
     pub delete_list_rect: Option<egui::Rect>,
     pub delete_list_offset: f32,
@@ -845,6 +899,7 @@ impl Default for Bot {
             delete_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
+            seen_load: 0,
             test_pad_down: [false; 2],
             delete_list_rect: None,
             delete_list_offset: 0.0,
@@ -1678,7 +1733,16 @@ impl Bot {
         ctx.request_repaint_after(Duration::from_millis(500));
 
         // switched to another clickpack: apply its latest preset
-        if self.clickpack.name != self.preset_clickpack && !self.is_loading_clickpack() {
+        let load_ev = LAST_LOAD.lock().map(|l| l.clone()).unwrap_or((0, LoadClickpackFor::All, String::new(), false));
+        let reloaded = load_ev.0 != self.seen_load
+            && load_ev.3
+            && !self.preset_clickpack.is_empty()
+            && self.clickpack.name == self.preset_clickpack;
+        if !self.is_loading_clickpack() {
+            self.seen_load = load_ev.0;
+        }
+        let target_slot = slot_for_load(load_ev.1);
+        if (self.clickpack.name != self.preset_clickpack || reloaded) && !self.is_loading_clickpack() {
             // (not at startup: then the saved settings stay as they are)
             let switched = !self.preset_clickpack.is_empty();
             // leaving a clickpack whose settings were changed by hand (and
@@ -1714,15 +1778,17 @@ impl Bot {
             if self.conf.auto_preset && !self.clickpack.name.is_empty() {
                 let name = self.clickpack.name.clone();
                 if let Some(idx) = self.conf.latest_preset(&name) {
-                    self.conf.load_preset(&name, idx);
+                    let slot = target_slot.unwrap_or(self.conf.editing_slot as usize);
+                    self.conf.load_preset_for(&name, idx, slot);
                     self.preset_applied = true;
                     self.toasts
                         .lock()
                         .add(Toast::info(format!("Loaded Preset {} for {name}", idx + 1)));
-                } else if switched && self.conf.reset_no_preset {
+                } else if (switched || reloaded) && self.conf.reset_no_preset {
                     // no preset for this clickpack: back to the normal settings
                     let defaults = self.conf.base_preset();
-                    self.conf.apply_preset_data(&defaults);
+                    let slot = target_slot.unwrap_or(self.conf.editing_slot as usize);
+                    self.conf.apply_preset_to_slot(slot, &defaults);
                 }
             }
         }
@@ -2801,6 +2867,14 @@ impl Bot {
                     });
             }
             BOT.play_noise();
+            if let Ok(mut l) = LAST_LOAD.lock() {
+                *l = (
+                    l.0 + 1,
+                    load_for,
+                    BOT.clickpack.name.clone(),
+                    UI_LOAD.swap(false, Ordering::Relaxed),
+                );
+            }
             is_loading_clickpack.store(false, Ordering::Relaxed);
         }
     }
@@ -3198,6 +3272,7 @@ impl Bot {
                         let modal_moved = modal.clone();
                         let dirname_moved = dirname.to_string();
                         let system = self.system;
+                        UI_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
                         std::thread::spawn(move || {
                             Self::load_clickpack_thread(
                                 |e| {
@@ -3237,6 +3312,7 @@ impl Bot {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let load_for = self.conf.load_clickpack_for;
                     let system = self.system;
+                    UI_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
                     std::thread::spawn(move || {
                         let Some(dir) = FileDialog::new().pick_folder() else {
                             return;
@@ -3489,6 +3565,7 @@ impl Bot {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let modal_moved = modal.clone();
                     let system = self.system;
+                    UI_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
                     std::thread::spawn(move || {
                         Self::load_clickpack_thread(
                             |e| {
