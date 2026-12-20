@@ -3184,11 +3184,11 @@ impl Bot {
         if self.clickpack.num_sounds == 0 {
             return;
         }
-        let side = 64.0;
+        let pad_size = egui::vec2(104.0, 80.0);
         ui.horizontal(|ui| {
             for player2 in [false, true] {
                 let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+                    ui.allocate_exact_size(pad_size, egui::Sense::click_and_drag());
                 let pressed = resp.is_pointer_button_down_on();
                 let col = if pressed {
                     ui.visuals().selection.bg_fill
@@ -3217,7 +3217,7 @@ impl Bot {
                     self.test_pad_down[idx] = pressed;
                     self.test_action(player2, pressed);
                 }
-                ui.add_space(side * 0.5);
+                ui.add_space(8.0);
             }
         });
     }
