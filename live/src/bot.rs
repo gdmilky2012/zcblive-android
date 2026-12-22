@@ -444,6 +444,14 @@ fn one_f64() -> f64 {
 /// set by the clickpack buttons of the menu (not by the load at startup)
 static UI_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// the clickpack each settings slot (P1, P2, platformer) was last loaded with
+static SLOT_PACKS: std::sync::Mutex<[String; 3]> =
+    std::sync::Mutex::new([String::new(), String::new(), String::new()]);
+
+fn slot_pack(slot: usize) -> String {
+    SLOT_PACKS.lock().map(|p| p[slot.min(2)].clone()).unwrap_or_default()
+}
+
 static LAST_LOAD: std::sync::Mutex<(u64, LoadClickpackFor, String, bool)> =
     std::sync::Mutex::new((0, LoadClickpackFor::All, String::new(), false));
 
@@ -603,6 +611,16 @@ impl Config {
         s.volume_settings = d.volume_settings.clone();
         s.click_speedhack = d.click_speedhack;
         s.ignored_click_types = d.ignored_click_types.clone();
+    }
+
+    /// Key a preset is stored under: with individual player settings every player (except P1, which keeps
+    /// the plain clickpack name) has its own presets for a clickpack.
+    pub fn preset_key(&self, name: &str, slot: usize) -> String {
+        if self.per_player && slot > 0 {
+            format!("{name}\u{1}P{}", slot + 1)
+        } else {
+            name.to_string()
+        }
     }
 
     /// Like `load_preset`, but for the given player slot.
@@ -1754,13 +1772,14 @@ impl Bot {
                 && self.conf.preset_data() != self.conf.base_preset()
             {
                 let old = self.preset_clickpack.clone();
+                let old_key = self.conf.preset_key(&old, self.conf.editing_slot as usize);
                 let has_presets = self
                     .conf
                     .presets
-                    .get(&old)
+                    .get(&old_key)
                     .map_or(false, |v| v.iter().any(|p| p.is_some()));
                 if !has_presets {
-                    let i = self.conf.save_preset(&old);
+                    let i = self.conf.save_preset(&old_key);
                     self.toasts.lock().add(Toast::info(format!(
                         "Auto-saved Preset {} for {old}",
                         i + 1
@@ -1777,9 +1796,10 @@ impl Bot {
             self.preset_applied = false;
             if self.conf.auto_preset && !self.clickpack.name.is_empty() {
                 let name = self.clickpack.name.clone();
-                if let Some(idx) = self.conf.latest_preset(&name) {
-                    let slot = target_slot.unwrap_or(self.conf.editing_slot as usize);
-                    self.conf.load_preset_for(&name, idx, slot);
+                let slot = target_slot.unwrap_or(self.conf.editing_slot as usize);
+                let key = self.conf.preset_key(&name, slot);
+                if let Some(idx) = self.conf.latest_preset(&key) {
+                    self.conf.load_preset_for(&key, idx, slot);
                     self.preset_applied = true;
                     self.toasts
                         .lock()
@@ -1787,7 +1807,6 @@ impl Bot {
                 } else if (switched || reloaded) && self.conf.reset_no_preset {
                     // no preset for this clickpack: back to the normal settings
                     let defaults = self.conf.base_preset();
-                    let slot = target_slot.unwrap_or(self.conf.editing_slot as usize);
                     self.conf.apply_preset_to_slot(slot, &defaults);
                 }
             }
@@ -2867,6 +2886,13 @@ impl Bot {
                     });
             }
             BOT.play_noise();
+            if let Ok(mut p) = SLOT_PACKS.lock() {
+                let name = BOT.clickpack.name.clone();
+                match slot_for_load(load_for) {
+                    Some(slot) => p[slot] = name,
+                    None => *p = [name.clone(), name.clone(), name],
+                }
+            }
             if let Ok(mut l) = LAST_LOAD.lock() {
                 *l = (
                     l.0 + 1,
@@ -2953,6 +2979,9 @@ impl Bot {
                 }
             }
             self.conf.presets.remove(name);
+            for p in 2..=3 {
+                self.conf.presets.remove(&format!("{name}\u{1}P{p}"));
+            }
         }
 
         self.delete_done.store(0, Ordering::SeqCst);
@@ -3113,12 +3142,22 @@ impl Bot {
                     Off: it keeps the settings you customized for the previous clickpack.",
                 );
         }
-        if !self.conf.auto_preset || self.clickpack.name.is_empty() {
+        let edit_slot = self.conf.editing_slot as usize;
+        // the clickpack of the player whose settings are shown (P1 / P2 / platformer)
+        let mut pack = if self.conf.per_player { slot_pack(edit_slot) } else { String::new() };
+        if pack.is_empty() {
+            pack = self.clickpack.name.clone();
+        }
+        if !self.conf.auto_preset || pack.is_empty() {
             return;
         }
-        let name = self.clickpack.name.clone();
+        let name = self.conf.preset_key(&pack, edit_slot);
         let slots = self.conf.preset_slots(&name).clone();
         let latest = self.conf.latest_preset(&name);
+        if self.conf.per_player {
+            let who = ["P1", "P2", "Plat."][edit_slot.min(2)];
+            ui.label(format!("Presets of {who} for \"{pack}\""));
+        }
         let mut load = None;
         let mut delete = None;
         let mut save = false;
