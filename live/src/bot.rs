@@ -259,7 +259,7 @@ impl ToastVisibility {
 }
 
 /// Number of preset slots per clickpack.
-pub const PRESET_SLOTS: usize = 5;
+pub const PRESET_SLOTS: usize = 20;
 
 /// The settings that are stored in a per-clickpack preset.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -282,6 +282,9 @@ pub struct PresetData {
 /// biggest one is the "latest" preset that is applied automatically.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Preset {
+    /// name shown in the menu (empty for presets saved before names existed)
+    #[serde(default)]
+    pub name: String,
     pub stamp: u64,
     pub data: PresetData,
 }
@@ -575,7 +578,28 @@ impl Config {
                 .min_by_key(|(_, p)| p.as_ref().map_or(0, |p| p.stamp))
                 .map_or(0, |(i, _)| i)
         });
-        slots[idx] = Some(Preset { stamp, data });
+        slots[idx] = Some(Preset { name: String::new(), stamp, data });
+        idx
+    }
+
+    /// Saves the current settings under a name: a preset with the same name is replaced, otherwise
+    /// the first empty slot is used (or the oldest preset when all are used).
+    pub fn save_preset_named(&mut self, key: &str, name: &str) -> usize {
+        let existing = self
+            .preset_slots(key)
+            .iter()
+            .position(|p| p.as_ref().map_or(false, |p| p.name == name));
+        let idx = match existing {
+            Some(i) => i,
+            None => self.save_preset(key),
+        };
+        let stamp = self.next_stamp();
+        let data = self.preset_data();
+        self.preset_slots(key)[idx] = Some(Preset {
+            name: name.to_string(),
+            stamp,
+            data,
+        });
         idx
     }
 
@@ -853,6 +877,10 @@ pub struct Bot {
     pub delete_result: Arc<Mutex<Option<(usize, usize)>>>,
     /// clickpack whose preset was already applied
     pub preset_clickpack: String,
+    /// preset UI: text of the name field, selected preset and the key it belongs to
+    pub preset_name: String,
+    pub preset_sel: Option<usize>,
+    pub preset_sel_key: String,
     /// last clickpack load (see `LAST_LOAD`) whose preset was handled
     pub seen_load: u64,
     pub test_pad_down: [bool; 2],
@@ -917,6 +945,9 @@ impl Default for Bot {
             delete_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
+            preset_name: String::new(),
+            preset_sel: None,
+            preset_sel_key: String::new(),
             seen_load: 0,
             test_pad_down: [false; 2],
             delete_list_rect: None,
@@ -1223,7 +1254,11 @@ impl Bot {
             std::thread::spawn(move || {
                 let mut prev_devices = vec![];
                 loop {
-                    if unsafe { BOT.conf.use_fmod } {
+                    // the device list is only shown in the menu; enumerating audio
+                    // devices is slow under Wine, so skip it while the menu is closed
+                    if unsafe { BOT.conf.use_fmod || BOT.conf.hidden } {
+                        // don't spin a core while FMOD is used for playback
+                        std::thread::sleep(Duration::from_secs(4));
                         std::thread::sleep(Duration::from_millis(500));
                         continue;
                     }
@@ -1935,24 +1970,35 @@ impl Bot {
                 .memory(|m| m.area_rect(egui::Id::new("ZCB Live")))
                 .map(|r| r.size())
                 .unwrap_or(egui::vec2(
-                    (screen.width() * 0.62).clamp(260.0, 460.0),
+                    (screen.width() * 0.42).clamp(260.0, 400.0),
                     (screen.height() * 0.7).min(300.0),
                 ));
             let pos = screen.center() - size * 0.5;
             window = window.current_pos(egui::pos2(pos.x.max(0.0), pos.y.max(0.0)));
         }
+        let mut menu_open = true;
         if mobile {
+            // like the official Android menu: fits its content, cannot be resized or collapsed,
+            // closes with the X in the title bar and scrolls by dragging
+            let width = (screen.width() * 0.42).clamp(260.0, 400.0);
             window = window
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut menu_open)
                 .default_pos(egui::pos2(56.0, 8.0))
-                .default_width((screen.width() * 0.62).clamp(260.0, 460.0))
+                .default_width(width)
+                .min_width(width.min(screen.width() - 16.0))
                 .max_width(screen.width() - 16.0)
                 .max_height((screen.height() - 16.0).max(120.0));
             ctx.style_mut(|s| {
-                s.spacing.scroll = egui::style::ScrollStyle::solid();
-                s.spacing.scroll.bar_width = 16.0;
+                s.spacing.scroll = egui::style::ScrollStyle::floating();
             });
         }
-        let mut scroll_area = egui::ScrollArea::both();
+        let mut scroll_area = if mobile {
+            egui::ScrollArea::vertical()
+        } else {
+            egui::ScrollArea::both()
+        };
         // a finger that started on the delete list drives only that list
         let press_in_list = self.delete_list_rect.map_or(false, |r| {
             ctx.input(|i| i.pointer.any_down() && i.pointer.press_origin().map_or(false, |p| r.contains(p)))
@@ -1961,7 +2007,7 @@ impl Bot {
         if mobile {
             scroll_area = scroll_area
                 .max_height((screen.height() - 110.0).max(80.0))
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
         }
 
         let window_response = window.show(ctx, |ui| {
@@ -1997,6 +2043,9 @@ impl Bot {
 
         if let Some(r) = window_response {
             egui_gl_hook::add_block_rect(r.response.rect);
+        }
+        if !menu_open {
+            self.conf.hidden = true;
         }
 
         // show clickpackdb, if open
@@ -2035,7 +2084,6 @@ impl Bot {
         ctx: &egui::Context,
         modal: Arc<Mutex<Modal>>,
     ) {
-        #[cfg(not(mobile))]
         ui.collapsing("Shortcuts", |ui| {
             let mut show_shortcut = |shortcut: &mut Shortcut, id: &'static str, name: &str| {
                 ui.horizontal(|ui| {
@@ -2160,9 +2208,9 @@ impl Bot {
             #[cfg(mobile)]
             help_text(
                 ui,
-                "Keep the ZCB Live button and menu visible while you are playing a level.\n\
-                If this is disabled, they only show up in the menus and in the pause menu",
-                |ui| ui.checkbox(&mut self.conf.show_ui_in_level, "Show UI while playing"),
+                "Keep the floating ZCB button on screen while playing a level,\n\
+                instead of only showing it in menus and on the pause screen",
+                |ui| ui.checkbox(&mut self.conf.show_ui_in_level, "Keep button in gameplay"),
             );
 
             egui::ComboBox::from_label("Toast Visibility")
@@ -2244,6 +2292,22 @@ impl Bot {
                                 show_error_dialog(modal, "Failed to open folder!", &e.to_string());
                             });
                     }
+                }
+            });
+            #[cfg(mobile)]
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Open folder")
+                    .on_hover_text("Show the path of the .zcb folder")
+                    .clicked()
+                {
+                    let dir = utils::data_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let text = dir.to_string_lossy().to_string();
+                    ui.ctx().output_mut(|o| o.copied_text = text.clone());
+                    self.toasts
+                        .lock()
+                        .add(Toast::info(format!("Data folder (copied): {text}")));
                 }
             });
             #[cfg(not(windows))]
@@ -2523,11 +2587,12 @@ impl Bot {
             );
             help_text(
                 ui,
-                "Plays clicks for the cube in the main menu, so \"gameplay main menu\"\n\
+                "Play clicks when clicking on the main menu background.\n\
+                Plays clicks for the cube in the main menu, so \"gameplay main menu\"\n\
                 of other mods (Eclipse, Megahack...) works with the clickpack.\n\
                 The cube that jumps by itself in the normal menu may click too",
                 |ui| {
-                    ui.checkbox(&mut self.conf.menu_clicks, "Clicks in main menu gameplay");
+                    ui.checkbox(&mut self.conf.menu_clicks, "Play clicks in main menu");
                 },
             );
             help_text(
@@ -3128,8 +3193,130 @@ impl Bot {
             });
     }
 
-    /// Preset buttons of the loaded clickpack.
+    /// Presets of the loaded clickpack: named presets (like the official menu) with Save / Load / Delete.
     fn show_presets(&mut self, ui: &mut egui::Ui) {
+        let edit_slot = self.conf.editing_slot as usize;
+        // the clickpack of the player whose settings are shown (P1 / P2 / platformer)
+        let mut pack = if self.conf.per_player { slot_pack(edit_slot) } else { String::new() };
+        if pack.is_empty() {
+            pack = self.clickpack.name.clone();
+        }
+        if self.conf.auto_preset && !pack.is_empty() {
+            let key = self.conf.preset_key(&pack, edit_slot);
+            let slots = self.conf.preset_slots(&key).clone();
+            let latest = self.conf.latest_preset(&key);
+            if self.conf.per_player {
+                let who = ["P1", "P2", "Plat."][edit_slot.min(2)];
+                ui.label(format!("Presets of {who} for \"{pack}\""));
+            }
+            // forget the selection when another clickpack / player is shown
+            if self.preset_sel_key != key {
+                self.preset_sel_key = key.clone();
+                self.preset_sel = None;
+            }
+            if let Some(i) = self.preset_sel {
+                if slots.get(i).map_or(true, |p| p.is_none()) {
+                    self.preset_sel = None;
+                }
+            }
+            let selected = self.preset_sel.or(latest);
+            let display = |i: usize, p: &Preset| {
+                if p.name.is_empty() {
+                    format!("Preset {}", i + 1)
+                } else {
+                    p.name.clone()
+                }
+            };
+            if slots.iter().all(|p| p.is_none()) {
+                ui.weak("No presets saved for this clickpack");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, slot) in slots.iter().enumerate() {
+                        let Some(p) = slot else { continue };
+                        if ui.selectable_label(selected == Some(i), display(i, p)).clicked() {
+                            self.preset_sel = Some(i);
+                            self.preset_name = display(i, p);
+                        }
+                    }
+                });
+            }
+            let mut save = false;
+            let mut load = false;
+            let mut delete = false;
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.preset_name)
+                        .hint_text("Preset name")
+                        .desired_width(110.0),
+                );
+                #[cfg(mobile)]
+                if r.has_focus() {
+                    egui_gl_hook::set_focused_text(&self.preset_name);
+                }
+                #[cfg(not(mobile))]
+                let _ = r;
+                let has_name = !self.preset_name.trim().is_empty();
+                if ui
+                    .add_enabled(has_name, egui::Button::new("Save"))
+                    .on_hover_text("Save the current settings for this clickpack")
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui
+                    .add_enabled(selected.is_some(), egui::Button::new("Load"))
+                    .clicked()
+                {
+                    load = true;
+                }
+                if ui
+                    .add_enabled(selected.is_some(), egui::Button::new("Delete"))
+                    .on_hover_text("Delete this preset")
+                    .clicked()
+                {
+                    delete = true;
+                }
+            });
+            if save {
+                let name = self.preset_name.trim().to_string();
+                let i = self.conf.save_preset_named(&key, &name);
+                self.preset_sel = Some(i);
+                self.preset_applied = true;
+                self.toasts
+                    .lock()
+                    .add(Toast::success(format!("Saved preset \"{name}\"")));
+            }
+            if load {
+                if let Some(i) = selected {
+                    let name = slots
+                        .get(i)
+                        .and_then(|p| p.as_ref())
+                        .map(|p| display(i, p))
+                        .unwrap_or_default();
+                    self.conf.load_preset(&key, i);
+                    self.preset_sel = Some(i);
+                    self.preset_applied = true;
+                    self.toasts
+                        .lock()
+                        .add(Toast::success(format!("Loaded preset \"{name}\"")));
+                }
+            }
+            if delete {
+                if let Some(i) = selected {
+                    let name = slots
+                        .get(i)
+                        .and_then(|p| p.as_ref())
+                        .map(|p| display(i, p))
+                        .unwrap_or_default();
+                    self.conf.preset_slots(&key)[i] = None;
+                    self.preset_sel = None;
+                    self.toasts
+                        .lock()
+                        .add(Toast::info(format!("Deleted preset \"{name}\"")));
+                }
+            }
+            ui.separator();
+        }
         ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets")
             .on_hover_text(
                 "On: every clickpack remembers its own settings (presets).\n\
@@ -3141,68 +3328,6 @@ impl Bot {
                     "On: a clickpack that has no preset starts with the normal settings.\n\
                     Off: it keeps the settings you customized for the previous clickpack.",
                 );
-        }
-        let edit_slot = self.conf.editing_slot as usize;
-        // the clickpack of the player whose settings are shown (P1 / P2 / platformer)
-        let mut pack = if self.conf.per_player { slot_pack(edit_slot) } else { String::new() };
-        if pack.is_empty() {
-            pack = self.clickpack.name.clone();
-        }
-        if !self.conf.auto_preset || pack.is_empty() {
-            return;
-        }
-        let name = self.conf.preset_key(&pack, edit_slot);
-        let slots = self.conf.preset_slots(&name).clone();
-        let latest = self.conf.latest_preset(&name);
-        if self.conf.per_player {
-            let who = ["P1", "P2", "Plat."][edit_slot.min(2)];
-            ui.label(format!("Presets of {who} for \"{pack}\""));
-        }
-        let mut load = None;
-        let mut delete = None;
-        let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Presets:");
-            for (i, slot) in slots.iter().enumerate() {
-                if slot.is_none() {
-                    continue;
-                }
-                if ui
-                    .selectable_label(latest == Some(i), format!("Preset {}", i + 1))
-                    .on_hover_text("Load this preset")
-                    .clicked()
-                {
-                    load = Some(i);
-                }
-                if ui.small_button("🗙").on_hover_text("Delete this preset").clicked() {
-                    delete = Some(i);
-                }
-            }
-            let full = slots.iter().all(|s| s.is_some());
-            let label = if full { "Save (replace oldest)" } else { "+ Save preset" };
-            if ui
-                .button(label)
-                .on_hover_text(format!(
-                    "Save the current settings for this clickpack ({PRESET_SLOTS} slots)"
-                ))
-                .clicked()
-            {
-                save = true;
-            }
-        });
-        if let Some(i) = load {
-            self.conf.load_preset(&name, i);
-            self.preset_applied = true;
-        }
-        if let Some(i) = delete {
-            self.conf.preset_slots(&name)[i] = None;
-        }
-        if save {
-            let i = self.conf.save_preset(&name);
-            self.preset_applied = true;
-            self.toasts
-                .lock()
-                .add(Toast::info(format!("Saved Preset {}", i + 1)));
         }
     }
 
@@ -3268,9 +3393,14 @@ impl Bot {
     fn clickpack_search_row(&mut self, ui: &mut egui::Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
-                .hint_text("Search saved clickpacks")
+                .hint_text("Search clickpacks")
                 .desired_width(ui.available_width() * 0.62),
         );
+        if !self.clickpack_search.is_empty()
+            && ui.small_button("🗙").on_hover_text("Clear search").clicked()
+        {
+            self.clickpack_search.clear();
+        }
         ui.checkbox(&mut self.conf.sort_recent, "Recent");
         #[cfg(mobile)]
         if r.has_focus() {
@@ -3300,6 +3430,9 @@ impl Bot {
                     }
                 }
                 let ordered = self.ordered_clickpacks();
+                if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
+                    ui.label("No clickpacks match");
+                }
                 for dirname in &ordered {
                     let is_loading_clickpack = self.is_loading_clickpack.clone();
                     let load_for = self.conf.load_clickpack_for;
@@ -3437,7 +3570,26 @@ impl Bot {
 
         ui.add_enabled_ui(!is_loading_clickpack, |ui| {
             #[allow(unused_variables)]
+            let toasts_folder = self.toasts.clone();
+            #[allow(unused_variables)]
             let show_open_folder = |ui: &mut egui::Ui| {
+                // no file manager can be opened from here on a phone: show (and copy) the path instead
+                #[cfg(mobile)]
+                {
+                    if ui
+                        .button("Open folder")
+                        .on_hover_text("Show the path of .zcb/clickpacks")
+                        .clicked()
+                    {
+                        let dir = utils::data_path("clickpacks");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let text = dir.to_string_lossy().to_string();
+                        ui.ctx().output_mut(|o| o.copied_text = text.clone());
+                        toasts_folder
+                            .lock()
+                            .add(Toast::info(format!("Clickpacks folder (copied): {text}")));
+                    }
+                }
                 #[cfg(windows)]
                 {
                     if ui
@@ -3455,8 +3607,27 @@ impl Bot {
                 }
             };
 
+            // hint with the clickpack folder (always on top, like the official menu)
+            help_text(
+                ui,
+                &format!(
+                    "If there's no folders inside {0},\n\
+                    there will be an option to choose the clickpack manually",
+                    utils::clickpacks_label()
+                ),
+                |ui| {
+                    ui.label(format!(
+                        "Put clickpacks in {}",
+                        utils::clickpacks_label()
+                    ));
+                },
+            );
             self.show_select_clickpack_for_combobox(ui);
 
+            let has_combobox = !self.clickpacks.is_empty();
+            if has_combobox {
+                self.clickpack_search_box(ui);
+            }
             let mut is_combobox = false;
             ui.horizontal(|ui| {
                 is_combobox = self.select_clickpack_button(ui, modal);
@@ -3474,28 +3645,7 @@ impl Bot {
             if !is_combobox {
                 show_open_folder(ui);
             }
-            if is_combobox {
-                self.clickpack_search_box(ui);
-            }
-            self.show_presets(ui);
-            if !self.clickpacks.is_empty() {
-                help_text(
-                    ui,
-                    &format!(
-                        "If there's no folders inside {0},\n\
-                        there will be an option to choose the clickpack manually",
-                        utils::clickpacks_label()
-                    ),
-                    |ui| {
-                        ui.label(format!(
-                            "Put clickpacks in {}",
-                            utils::clickpacks_label()
-                        ));
-                    },
-                );
-            }
-            self.show_test_pad(ui);
-            self.show_clickpack_manager(ui);
+            ui.collapsing("Presets", |ui| self.show_presets(ui));
         });
 
         if self.clickpack.num_sounds != 0 {
@@ -3510,6 +3660,10 @@ impl Bot {
                 },
             );
         }
+        ui.add_enabled_ui(!is_loading_clickpack, |ui| {
+            self.show_test_pad(ui);
+            self.show_clickpack_manager(ui);
+        });
         ui.separator();
         ui.collapsing("ClickpackDB", |ui| {
             ui.label(
