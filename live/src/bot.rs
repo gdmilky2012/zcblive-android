@@ -879,6 +879,9 @@ pub struct Bot {
     pub preset_clickpack: String,
     /// preset UI: text of the name field, selected preset and the key it belongs to
     pub preset_name: String,
+    /// last rectangle of the ZCB window and whether the ClickpackDB window was shown last frame
+    pub menu_rect: Option<egui::Rect>,
+    pub db_was_open: bool,
     pub preset_sel: Option<usize>,
     pub preset_sel_key: String,
     /// last clickpack load (see `LAST_LOAD`) whose preset was handled
@@ -946,6 +949,8 @@ impl Default for Bot {
             delete_result: Arc::new(Mutex::new(None)),
             preset_clickpack: String::new(),
             preset_name: String::new(),
+            menu_rect: None,
+            db_was_open: false,
             preset_sel: None,
             preset_sel_key: String::new(),
             seen_load: 0,
@@ -992,11 +997,23 @@ fn help_text<R>(ui: &mut egui::Ui, help: &str, add_contents: impl FnOnce(&mut eg
 
 /// Value is always min clamped with 1.
 fn u32_edit_field_min1(ui: &mut egui::Ui, value: &mut u32) -> egui::Response {
-    let mut tmp_value = format!("{value}");
-    let res = ui.text_edit_singleline(&mut tmp_value);
-    if let Ok(result) = tmp_value.parse::<u32>() {
+    // the text is kept while the field is focused so it can be emptied and retyped
+    let id = ui.id().with("u32_edit_field_min1");
+    let mut text: String = ui
+        .memory(|m| m.data.get_temp::<String>(id))
+        .unwrap_or_else(|| format!("{value}"));
+    let res = ui.text_edit_singleline(&mut text);
+    #[cfg(mobile)]
+    if res.has_focus() {
+        egui_gl_hook::set_focused_text(&text);
+    }
+    if let Ok(result) = text.parse::<u32>() {
         *value = result.max(1);
     }
+    if !res.has_focus() {
+        text = format!("{value}");
+    }
+    ui.memory_mut(|m| m.data.insert_temp(id, text));
     res
 }
 
@@ -1080,6 +1097,38 @@ fn drag_value<Num: emath::Numeric>(
 ) -> egui::Response {
     let mut resp = None;
     help_text(ui, help, |ui| {
+        // Android (like the official menu): [-] value [+] label. Hold the buttons to keep
+        // changing the value, a drag value is hard to hit exactly with a finger
+        #[cfg(mobile)]
+        let mut delta = 0.0;
+        #[cfg(mobile)]
+        let step = {
+            // the step depends on the size of the value: soft timing is ~0.025,
+            // a fixed 0.05 step would more than triple it
+            let cur = value.to_f64().abs();
+            if cur < 0.1 {
+                0.005
+            } else if cur < 1.0 {
+                0.01
+            } else {
+                0.05
+            }
+        };
+        #[cfg(mobile)]
+        let old_min_w = ui.spacing().interact_size.x;
+        // wide pill buttons with a wide value box in between, like the official menu
+        #[cfg(mobile)]
+        {
+            ui.spacing_mut().interact_size.x = 22.0;
+        }
+        #[cfg(mobile)]
+        if repeat_button(ui, "-") {
+            delta = -step;
+        }
+        #[cfg(mobile)]
+        {
+            ui.spacing_mut().interact_size.x = 45.0;
+        }
         resp = Some(
             ui.add(
                 DragValue::new(value)
@@ -1087,29 +1136,15 @@ fn drag_value<Num: emath::Numeric>(
                     .speed(0.01),
             ),
         );
-        // Android: +/- buttons (hold them to keep changing the value), a drag
-        // value is hard to hit exactly with a finger
         #[cfg(mobile)]
         {
             let lo = clamp_range.start().to_f64();
             let hi = clamp_range.end().to_f64();
-            // the step depends on the size of the value: soft timing is ~0.025,
-            // a fixed 0.05 step would more than triple it
-            let cur = value.to_f64().abs();
-            let step = if cur < 0.1 {
-                0.005
-            } else if cur < 1.0 {
-                0.01
-            } else {
-                0.05
-            };
-            let mut delta = 0.0;
-            if repeat_button(ui, "-") {
-                delta = -step;
-            }
+            ui.spacing_mut().interact_size.x = 22.0;
             if repeat_button(ui, "+") {
                 delta = step;
             }
+            ui.spacing_mut().interact_size.x = old_min_w;
             if delta != 0.0 {
                 let v = (value.to_f64() + delta).max(lo).min(hi);
                 *value = Num::from_f64((v * 1000.0).round() / 1000.0);
@@ -1859,7 +1894,9 @@ impl Bot {
             self.conf
                 .ui_scale
                 .clamp(*UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end())
-                * egui_gl_hook::platform_scale(),
+                * egui_gl_hook::platform_scale()
+                // the official Android menu is drawn this much bigger
+                * if cfg!(mobile) { 1.165 } else { 1.0 },
         );
 
         // areas that swallow touches (Android), filled below
@@ -1929,6 +1966,7 @@ impl Bot {
                 self.toasts.lock().show(ctx); // but still draw toast queue
             }
             self.menu_was_hidden = true;
+            self.db_was_open = false;
             return;
         }
 
@@ -1970,7 +2008,7 @@ impl Bot {
                 .memory(|m| m.area_rect(egui::Id::new("ZCB Live")))
                 .map(|r| r.size())
                 .unwrap_or(egui::vec2(
-                    (screen.width() * 0.42).clamp(260.0, 400.0),
+                    (screen.width() * 0.394).max(200.0),
                     (screen.height() * 0.7).min(300.0),
                 ));
             let pos = screen.center() - size * 0.5;
@@ -1980,18 +2018,30 @@ impl Bot {
         if mobile {
             // like the official Android menu: fits its content, cannot be resized or collapsed,
             // closes with the X in the title bar and scrolls by dragging
-            let width = (screen.width() * 0.42).clamp(260.0, 400.0);
+            // the official menu is about 39% of the screen wide and keeps that width
+            let width = (screen.width() * 0.394).max(200.0);
             window = window
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut menu_open)
                 .default_pos(egui::pos2(56.0, 8.0))
                 .default_width(width)
-                .min_width(width.min(screen.width() - 16.0))
-                .max_width(screen.width() - 16.0)
+                .min_width(width)
+                .max_width(width)
                 .max_height((screen.height() - 16.0).max(120.0));
             ctx.style_mut(|s| {
                 s.spacing.scroll = egui::style::ScrollStyle::floating();
+                // rounded widgets like the official menu
+                let r = egui::Rounding::same(6.0);
+                s.visuals.widgets.noninteractive.rounding = r;
+                s.visuals.widgets.inactive.rounding = r;
+                s.visuals.widgets.hovered.rounding = r;
+                s.visuals.widgets.active.rounding = r;
+                s.visuals.widgets.open.rounding = r;
+                s.visuals.window_rounding = egui::Rounding::same(8.0);
+                s.visuals.menu_rounding = egui::Rounding::same(6.0);
+                s.spacing.button_padding = egui::vec2(7.0, 3.0);
+                s.spacing.item_spacing.y = 4.5;
             });
         }
         let mut scroll_area = if mobile {
@@ -2043,6 +2093,7 @@ impl Bot {
 
         if let Some(r) = window_response {
             egui_gl_hook::add_block_rect(r.response.rect);
+            self.menu_rect = Some(r.response.rect);
         }
         if !menu_open {
             self.conf.hidden = true;
@@ -2310,7 +2361,7 @@ impl Bot {
                         .add(Toast::info(format!("Data folder (copied): {text}")));
                 }
             });
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, mobile)))]
             ui.label(format!("Data folder: {}", utils::data_dir_label()));
         });
         ui.hyperlink_to("Join the Discord server!", "https://discord.gg/BRVVVzxESu");
@@ -2825,8 +2876,7 @@ impl Bot {
                 },
             );
 
-            // buffer size only applies to the PC audio backends
-            if !cfg!(mobile) {
+            {
                 let prev_bufsize = self.conf.buffer_size;
                 help_text(
                     ui,
@@ -3616,6 +3666,9 @@ impl Bot {
                     utils::clickpacks_label()
                 ),
                 |ui| {
+                    #[cfg(mobile)]
+                    ui.label("Put clickpacks in .zcb/clickpacks");
+                    #[cfg(not(mobile))]
                     ui.label(format!(
                         "Put clickpacks in {}",
                         utils::clickpacks_label()
@@ -3733,15 +3786,33 @@ impl Bot {
 
     fn show_clickpackdb_window(&mut self, ctx: &egui::Context, modal: Arc<Mutex<Modal>>) {
         if !self.clickpack_db_open {
+            self.db_was_open = false;
             return;
         }
+        // every time it is opened it appears at the right of the ZCB window
+        let open_pos = if self.db_was_open {
+            None
+        } else {
+            self.menu_rect.map(|r| {
+                let screen = ctx.screen_rect();
+                egui::pos2(
+                    (r.right() + 8.0).min(screen.right() - 220.0).max(0.0),
+                    r.top().max(0.0),
+                )
+            })
+        };
+        self.db_was_open = true;
         if std::mem::take(&mut self.clickpack_db.has_refreshed) {
             log::debug!("doing clickpack reload for clickpackdb");
             let _ = self
                 .reload_clickpacks()
                 .map_err(|e| log::error!("failed to reload clickpacks for clickpackdb: {e}"));
         }
-        let clickpackdb_response = egui::Window::new("ClickpackDB")
+        let mut db_window = egui::Window::new("ClickpackDB");
+        if let Some(pos) = open_pos {
+            db_window = db_window.current_pos(pos);
+        }
+        let clickpackdb_response = db_window
             .open(&mut self.clickpack_db_open)
             .show(ctx, |ui| {
                 self.clickpack_db.show(ui, &ureq_get);

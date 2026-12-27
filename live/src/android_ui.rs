@@ -5,14 +5,14 @@ use egui::{pos2, vec2, Color32, ColorImage, Context, Id, Order, Rect, Sense, Tex
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
-/// 128x128 RGBA, the square (rounded corners) ZCB logo, shown in full.
+/// 128x128 RGBA, the official 1.3.0 ZCB logo (without the colored border).
 const ICON_SIZE: usize = 128;
 const ICON_RGBA: &[u8] = include_bytes!("../assets/button.rgba");
 
 /// Size of the button in points.
-const BUTTON_SIZE: f32 = 38.0;
+const BUTTON_SIZE: f32 = 44.0;
 /// Opacity while the button is not being touched (0..=255).
-const IDLE_ALPHA: u8 = 105;
+const IDLE_ALPHA: u8 = 140;
 
 static ICON: Lazy<Mutex<Option<egui::TextureHandle>>> = Lazy::new(|| Mutex::new(None));
 
