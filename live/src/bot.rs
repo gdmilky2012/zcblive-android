@@ -637,13 +637,38 @@ impl Config {
         s.ignored_click_types = d.ignored_click_types.clone();
     }
 
-    /// Key a preset is stored under: with individual player settings every player (except P1, which keeps
-    /// the plain clickpack name) has its own presets for a clickpack.
-    pub fn preset_key(&self, name: &str, slot: usize) -> String {
-        if self.per_player && slot > 0 {
-            format!("{name}\u{1}P{}", slot + 1)
-        } else {
-            name.to_string()
+    /// Key a preset is stored under: the clickpack name. Presets belong to the clickpack only, so
+    /// both players (and platformer) can use the same presets of a clickpack.
+    pub fn preset_key(&self, name: &str, _slot: usize) -> String {
+        name.to_string()
+    }
+
+    /// Presets that were saved per player (`name\u{1}P2`) are moved into the presets of the clickpack.
+    pub fn merge_player_presets(&mut self) {
+        let keys: Vec<String> = self
+            .presets
+            .keys()
+            .filter(|k| k.contains('\u{1}'))
+            .cloned()
+            .collect();
+        for key in keys {
+            let Some(old) = self.presets.remove(&key) else { continue };
+            let (base, who) = match key.split_once('\u{1}') {
+                Some((b, w)) => (b.to_string(), w.to_string()),
+                None => continue,
+            };
+            let slots = self.preset_slots(&base);
+            for p in old.into_iter().flatten() {
+                if let Some(free) = slots.iter().position(|s| s.is_none()) {
+                    let mut p = p;
+                    p.name = if p.name.is_empty() {
+                        format!("{who} preset")
+                    } else {
+                        format!("{} ({who})", p.name)
+                    };
+                    slots[free] = Some(p);
+                }
+            }
         }
     }
 
@@ -679,6 +704,7 @@ impl Config {
     #[inline]
     pub fn fixup(mut self) -> Self {
         self.buffer_size = self.buffer_size.max(1);
+        self.merge_player_presets();
         #[cfg(feature = "geode")]
         {
             self.show_console = false;
@@ -3255,10 +3281,7 @@ impl Bot {
             let key = self.conf.preset_key(&pack, edit_slot);
             let slots = self.conf.preset_slots(&key).clone();
             let latest = self.conf.latest_preset(&key);
-            if self.conf.per_player {
-                let who = ["P1", "P2", "Plat."][edit_slot.min(2)];
-                ui.label(format!("Presets of {who} for \"{pack}\""));
-            }
+            ui.label(format!("Presets for \"{pack}\" (usable by every player)"));
             // forget the selection when another clickpack / player is shown
             if self.preset_sel_key != key {
                 self.preset_sel_key = key.clone();
