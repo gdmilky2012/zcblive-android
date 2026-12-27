@@ -393,6 +393,9 @@ pub struct Config {
     pub ui_scale: f32,
     #[serde(default)]
     pub toast_visibility: ToastVisibility,
+    /// hides every notification (toast) of ZCB Live
+    #[serde(default)]
+    pub hide_notifications: bool,
     /// position of the floating menu button (Android)
     #[serde(default)]
     pub button_pos: Option<[f32; 2]>,
@@ -771,6 +774,7 @@ impl Default for Config {
             use_ingame_time: false,
             ui_scale: 1.0,
             toast_visibility: ToastVisibility::default(),
+            hide_notifications: false,
             button_pos: None,
         }
     }
@@ -908,6 +912,7 @@ pub struct Bot {
     /// last rectangle of the ZCB window and whether the ClickpackDB window was shown last frame
     pub menu_rect: Option<egui::Rect>,
     pub db_was_open: bool,
+    pub db_height: f32,
     pub preset_sel: Option<usize>,
     pub preset_sel_key: String,
     /// last clickpack load (see `LAST_LOAD`) whose preset was handled
@@ -977,6 +982,7 @@ impl Default for Bot {
             preset_name: String::new(),
             menu_rect: None,
             db_was_open: false,
+            db_height: 300.0,
             preset_sel: None,
             preset_sel_key: String::new(),
             seen_load: 0,
@@ -1017,7 +1023,24 @@ fn help_text<R>(ui: &mut egui::Ui, help: &str, add_contents: impl FnOnce(&mut eg
     }
     ui.horizontal(|ui| {
         add_contents(ui);
-        ui.add_enabled_ui(false, |ui| ui.label("(?)").on_disabled_hover_text(help));
+        let r = ui.label(egui::RichText::new("(?)").weak());
+        if r.hovered() || r.is_pointer_button_down_on() {
+            // the tooltip is shown ABOVE the (?) so a finger does not cover it
+            let ctx = ui.ctx().clone();
+            let max_w = (ctx.screen_rect().width() * 0.5).max(160.0);
+            egui::Area::new(ui.id().with(("help_tooltip", help)))
+                .order(egui::Order::Tooltip)
+                .interactable(false)
+                .constrain(true)
+                .pivot(egui::Align2::CENTER_BOTTOM)
+                .fixed_pos(egui::pos2(r.rect.center().x, r.rect.top() - 6.0))
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_max_width(max_w);
+                        ui.label(help);
+                    });
+                });
+        }
     });
 }
 
@@ -1988,7 +2011,9 @@ impl Bot {
 
         // don't draw and don't reload clickpacks if not open
         if self.conf.hidden {
-            if matches!(self.conf.toast_visibility, ToastVisibility::AlwaysVisible) {
+            if self.conf.hide_notifications {
+                self.toasts.lock().dismiss_all_toasts();
+            } else if matches!(self.conf.toast_visibility, ToastVisibility::AlwaysVisible) {
                 self.toasts.lock().show(ctx); // but still draw toast queue
             }
             self.menu_was_hidden = true;
@@ -2039,6 +2064,17 @@ impl Bot {
                 ));
             let pos = screen.center() - size * 0.5;
             window = window.current_pos(egui::pos2(pos.x.max(0.0), pos.y.max(0.0)));
+        } else if self.clickpack_db_open && !self.db_was_open {
+            // ClickpackDB was just opened: move the ZCB window to the left so both fit side by side
+            if let Some(r) = self.menu_rect {
+                let db_w = (screen.width() * 0.394).max(200.0);
+                let new_x = (screen.right() - 8.0 - db_w - 8.0 - r.width())
+                    .min(r.left())
+                    .max(0.0);
+                window = window.current_pos(egui::pos2(new_x, r.top().max(0.0)));
+                self.menu_rect = Some(r.translate(egui::vec2(new_x - r.left(), 0.0)));
+                self.db_height = (r.height() - 34.0).clamp(160.0, (screen.height() - 110.0).max(160.0));
+            }
         }
         let mut menu_open = true;
         if mobile {
@@ -2130,7 +2166,9 @@ impl Bot {
 
         // show modal & toast queue
         modal.lock().show_dialog();
-        if matches!(
+        if self.conf.hide_notifications {
+            self.toasts.lock().dismiss_all_toasts();
+        } else if matches!(
             self.conf.toast_visibility,
             ToastVisibility::AlwaysVisible | ToastVisibility::VisibleWhenOpen
         ) {
@@ -2290,6 +2328,11 @@ impl Bot {
                 |ui| ui.checkbox(&mut self.conf.show_ui_in_level, "Keep button in gameplay"),
             );
 
+            help_text(
+                ui,
+                "Hide every notification of ZCB Live (saved, loaded, enabled...)",
+                |ui| ui.checkbox(&mut self.conf.hide_notifications, "Hide notifications"),
+            );
             egui::ComboBox::from_label("Toast Visibility")
                 .selected_text(self.conf.toast_visibility.text())
                 .show_ui(ui, |ui| {
@@ -3204,6 +3247,14 @@ impl Bot {
         egui::CollapsingHeader::new("Delete clickpacks")
             .default_open(false)
             .show(ui, |ui| {
+                // everything to do with deleting sits in one bordered box; only the list inside scrolls
+                let inner_w = (ui.available_width() - 12.0).max(80.0);
+                egui::Frame::none()
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::same(5.0))
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
                 let selected = self.delete_selection.len();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Select all").clicked() {
@@ -3224,7 +3275,8 @@ impl Bot {
                 }
                 let list_out = egui::ScrollArea::vertical()
                     .id_source("delete_clickpacks_list")
-                    .max_height(170.0)
+                    .max_height(150.0)
+                    .auto_shrink([false, true])
                     .drag_to_scroll(false)
                     .vertical_scroll_offset(self.delete_list_offset)
                     .show(ui, |ui| {
@@ -3266,6 +3318,7 @@ impl Bot {
                         }
                     });
                 }
+                    });
             });
     }
 
@@ -3467,7 +3520,7 @@ impl Bot {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search clickpacks")
-                .desired_width(ui.available_width() * 0.62),
+                .desired_width(ui.available_width() * 0.45),
         );
         if !self.clickpack_search.is_empty()
             && ui.small_button("🗙").on_hover_text("Clear search").clicked()
@@ -3483,60 +3536,127 @@ impl Bot {
         let _ = r;
     }
 
+    /// Load the clickpack folder `dirname` for the selected player.
+    fn load_clickpack_from_menu(&mut self, dirname: &str, modal: Arc<Mutex<Modal>>) {
+        let is_loading_clickpack = self.is_loading_clickpack.clone();
+        let load_for = self.conf.load_clickpack_for;
+        let path = utils::clickpack_dir(dirname);
+        let dirname_moved = dirname.to_string();
+        let system = self.system;
+        UI_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::spawn(move || {
+            Self::load_clickpack_thread(
+                |e| {
+                    show_error_dialog(modal.clone(), "Failed to load clickpack!", &e.to_string());
+                },
+                &path,
+                is_loading_clickpack,
+                load_for,
+                *system,
+            );
+            unsafe { Self::env_update_for(ClickpackEnv::Name(dirname_moved), load_for) };
+        });
+    }
+
     fn select_clickpack_combobox(&mut self, ui: &mut egui::Ui, modal: Arc<Mutex<Modal>>) {
-        let ellipsis = if self.clickpack.name.len() <= 14 {
+        #[cfg(mobile)]
+        let max_chars = 11;
+        #[cfg(not(mobile))]
+        let max_chars = 14;
+        let ellipsis = if self.clickpack.name.chars().count() <= max_chars {
             self.clickpack.name.clone()
         } else {
-            format!("{:.14}…", self.clickpack.name)
+            format!("{}…", self.clickpack.name.chars().take(max_chars).collect::<String>())
         };
-        egui::ComboBox::from_label("Select clickpack")
-            .selected_text(ellipsis)
-            .show_ui(ui, |ui| {
-                // phone: dragging the finger over the names scrolls the list too
-                // (a tap still selects, a drag does not)
-                #[cfg(mobile)]
-                {
-                    let (down, delta) =
-                        ui.input(|i| (i.pointer.primary_down(), i.pointer.delta()));
-                    if down && delta.y != 0.0 && ui.rect_contains_pointer(ui.clip_rect()) {
-                        ui.scroll_with_delta(egui::vec2(0.0, delta.y));
-                    }
-                }
+
+        // phone: a button that opens a list in the middle of the screen (always at the
+        // same place, whatever the menu is scrolled to), scrolled by dragging like the menu
+        #[cfg(mobile)]
+        {
+            let ctx = ui.ctx().clone();
+            let screen = ctx.screen_rect();
+            let open_id = egui::Id::new("clickpack_popup_open");
+            let mut open: u64 = ctx.data(|d| d.get_temp::<u64>(open_id)).unwrap_or(0); // frame the popup was opened in (0 = closed)
+            let btn_w = (ui.available_width() * 0.3).max(60.0);
+            let btn = ui.add_sized(
+                [btn_w, ui.spacing().interact_size.y],
+                egui::Button::new(format!("{ellipsis} ▾")),
+            );
+            ui.label("Select clickpack");
+            if btn.clicked() {
+                open = if open == 0 { ctx.frame_nr().max(1) } else { 0 };
+            }
+            if open != 0 {
                 let ordered = self.ordered_clickpacks();
-                if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
-                    ui.label("No clickpacks match");
-                }
-                for dirname in &ordered {
-                    let is_loading_clickpack = self.is_loading_clickpack.clone();
-                    let load_for = self.conf.load_clickpack_for;
-                    let path = utils::clickpack_dir(dirname);
-                    if ui
-                        .selectable_label(&self.clickpack.name == dirname, dirname)
-                        .clicked()
-                    {
-                        let modal_moved = modal.clone();
-                        let dirname_moved = dirname.to_string();
-                        let system = self.system;
-                        UI_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
-                        std::thread::spawn(move || {
-                            Self::load_clickpack_thread(
-                                |e| {
-                                    show_error_dialog(
-                                        modal_moved.clone(),
-                                        "Failed to load clickpack!",
-                                        &e.to_string(),
-                                    );
-                                },
-                                &path,
-                                is_loading_clickpack,
-                                load_for,
-                                *system,
-                            );
-                            unsafe { Self::env_update_for(ClickpackEnv::Name(dirname_moved), load_for) };
+                let w = (screen.width() * 0.4).max(180.0);
+                let h = (screen.height() * 0.6).max(120.0);
+                let mut picked: Option<String> = None;
+                let area = egui::Area::new(egui::Id::new("clickpack_popup"))
+                    .order(egui::Order::Foreground)
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .fixed_pos(screen.center())
+                    .constrain(true)
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_width(w);
+                            egui::ScrollArea::vertical()
+                                .id_source("clickpack_popup_scroll")
+                                .max_height(h)
+                                .drag_to_scroll(true)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
+                                        ui.label("No clickpacks match");
+                                    }
+                                    for dirname in &ordered {
+                                        if ui
+                                            .selectable_label(&self.clickpack.name == dirname, dirname)
+                                            .clicked()
+                                        {
+                                            picked = Some(dirname.clone());
+                                        }
+                                    }
+                                });
                         });
-                    }
+                    });
+                egui_gl_hook::add_block_rect(area.response.rect);
+                // a tap outside of the list closes it (not on the frame it was opened in)
+                let outside_tap = ctx.frame_nr() != open
+                    && ctx.input(|i| {
+                        i.pointer.any_click()
+                            && i.pointer
+                                .interact_pos()
+                                .map_or(false, |p| !area.response.rect.contains(p) && !btn.rect.contains(p))
+                    });
+                if let Some(dirname) = picked {
+                    self.load_clickpack_from_menu(&dirname, modal);
+                    open = 0;
+                } else if outside_tap {
+                    open = 0;
                 }
-            });
+            }
+            ctx.data_mut(|d| d.insert_temp(open_id, open));
+        }
+
+        #[cfg(not(mobile))]
+        {
+            egui::ComboBox::from_label("Select clickpack")
+                .selected_text(ellipsis)
+                .show_ui(ui, |ui| {
+                    let ordered = self.ordered_clickpacks();
+                    if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
+                        ui.label("No clickpacks match");
+                    }
+                    for dirname in &ordered {
+                        if ui
+                            .selectable_label(&self.clickpack.name == dirname, dirname)
+                            .clicked()
+                        {
+                            self.load_clickpack_from_menu(dirname, modal.clone());
+                        }
+                    }
+                });
+        }
     }
 
     #[allow(unused_variables)]
@@ -3835,9 +3955,27 @@ impl Bot {
         if let Some(pos) = open_pos {
             db_window = db_window.current_pos(pos);
         }
+        // same width as the ZCB window, and not taller than it
+        let db_w = (ctx.screen_rect().width() * 0.394).max(200.0);
+        let db_h = self.db_height;
+        #[cfg(mobile)]
+        {
+            db_window = db_window
+                .resizable(false)
+                .collapsible(false)
+                .default_width(db_w)
+                .min_width(db_w)
+                .max_width(db_w)
+                .max_height(db_h + 40.0);
+        }
         let clickpackdb_response = db_window
             .open(&mut self.clickpack_db_open)
             .show(ctx, |ui| {
+                #[cfg(mobile)]
+                {
+                    ui.set_max_width(db_w - 16.0);
+                    ui.set_max_height(db_h);
+                }
                 self.clickpack_db.show(ui, &ureq_get);
                 // the phone keyboard has to know the text of the search field, otherwise it
                 // starts with an empty field and Backspace does nothing on the old text

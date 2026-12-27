@@ -331,7 +331,7 @@ impl ClickpackDb {
             .max(ui.spacing().interact_size.y);
 
         TableBuilder::new(ui)
-            .column(Column::exact(200.0))
+            .column(Column::remainder().at_least(80.0).clip(true))
             .column(Column::auto())
             .striped(true)
             .header(30.0, |mut header| {
@@ -340,6 +340,7 @@ impl ClickpackDb {
                     let nr_clickpacks = self.db.read().unwrap().entries.len();
                     ui.horizontal_centered(|ui| {
                         let textedit = egui::TextEdit::singleline(&mut self.search_query)
+                            .desired_width(ui.available_width())
                             .hint_text(format!("🔎 Search in {nr_clickpacks} clickpacks"));
                         let search_response = ui.add(textedit);
                         self.search_focused = search_response.has_focus();
