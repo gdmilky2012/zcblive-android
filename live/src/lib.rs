@@ -629,6 +629,23 @@ mod android_entry {
         guard((), || BOT.fallback_own_fmod());
     }
 
+    /// Copies the folder the menu wants to open in the file manager into `buf` (NUL terminated).
+    #[no_mangle]
+    unsafe extern "C" fn zcblive_android_take_open_folder(
+        buf: *mut std::ffi::c_char,
+        cap: usize,
+    ) -> bool {
+        let Some(path) = crate::bot::OPEN_FOLDER.lock().ok().and_then(|mut g| g.take()) else {
+            return false;
+        };
+        if buf.is_null() || path.len() + 1 > cap {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(path.as_ptr(), buf as *mut u8, path.len());
+        *buf.add(path.len()) = 0;
+        true
+    }
+
     /// Copies the pending url egui wants to open into `buf` (NUL terminated).
     #[no_mangle]
     unsafe extern "C" fn zcblive_android_take_open_url(

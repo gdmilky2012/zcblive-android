@@ -120,6 +120,7 @@ void zcblive_status(char* buf, size_t cap);
 void zcblive_android_render(uint32_t width, uint32_t height);
 bool zcblive_android_touch(int phase, int id, float x, float y);
 bool zcblive_android_take_open_url(char* buf, size_t cap);
+bool zcblive_android_take_open_folder(char* buf, size_t cap);
 bool zcblive_android_wants_keyboard();
 uint32_t zcblive_android_focus_serial();
 void zcblive_toggle(uint8_t which);
@@ -348,6 +349,12 @@ class $modify(ZCBDirector, CCDirector) {
         char url[1024];
         while (zcblive_android_take_open_url(url, sizeof(url))) {
             web::openLinkInBrowser(url);
+        }
+
+        // "Open folder" in the menu: show the folder in the phone's file manager
+        char folder[1024];
+        while (zcblive_android_take_open_folder(folder, sizeof(folder))) {
+            geode::utils::file::openFolder(std::filesystem::path(folder));
         }
 
         // open/close the soft keyboard when a text field of the UI gets/loses focus

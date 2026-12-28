@@ -278,6 +278,33 @@ pub struct PresetData {
     ignored_click_types: IgnoredClickTypes,
 }
 
+/// Preset in the format of the official ZCB Live (`clickpack_presets` in config.json):
+/// one preset per clickpack, applied to player 1. Our own presets are exported in this format
+/// so the official version can read them.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct ClickpackPreset {
+    pub pitch_enabled: bool,
+    pub pitch: Pitch,
+    pub timings: Timings,
+    pub volume_settings: VolumeSettings,
+    pub play_noise: bool,
+    pub noise_volume: f64,
+    pub noise_speedhack: f64,
+    #[serde(default)]
+    pub force_playing_platformer: bool,
+    pub cut_sounds: bool,
+    pub cut_by_releases: bool,
+    pub click_speedhack: f64,
+    #[serde(default)]
+    pub decouple_platformer: bool,
+    #[serde(default)]
+    pub force_player2_sounds: bool,
+    #[serde(default)]
+    pub play_noise_when_disabled: bool,
+    ignored_click_types: IgnoredClickTypes,
+    pub use_ingame_time: bool,
+}
+
 /// A saved preset. `stamp` grows every time the preset is saved or used, the
 /// biggest one is the "latest" preset that is applied automatically.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -402,6 +429,9 @@ pub struct Config {
     /// per-clickpack presets: clickpack name -> `PRESET_SLOTS` slots
     #[serde(default)]
     pub presets: std::collections::HashMap<String, Vec<Option<Preset>>>,
+    /// the same presets in the official ZCB Live format (rebuilt every time the config is saved)
+    #[serde(default)]
+    pub clickpack_presets: std::collections::BTreeMap<String, ClickpackPreset>,
     /// apply the latest preset of a clickpack when switching to it
     #[serde(default = "true_value")]
     pub auto_preset: bool,
@@ -548,6 +578,66 @@ impl Config {
         self.cut_by_releases = d.cut_by_releases;
         self.use_ingame_time = d.use_ingame_time;
         self.ignored_click_types = d.ignored_click_types.clone();
+    }
+
+    /// Rebuilds `clickpack_presets` (official format) from our presets: the latest preset of
+    /// every clickpack, with the settings of player 1.
+    pub fn sync_official_presets(&mut self) {
+        let mut map = std::collections::BTreeMap::new();
+        for (name, slots) in &self.presets {
+            let Some(p) = slots.iter().flatten().max_by_key(|p| p.stamp) else {
+                continue;
+            };
+            let d = &p.data;
+            map.insert(
+                name.clone(),
+                ClickpackPreset {
+                    pitch_enabled: d.pitch_enabled,
+                    pitch: d.pitch.clone(),
+                    timings: d.timings.clone(),
+                    volume_settings: d.volume_settings.clone(),
+                    play_noise: d.play_noise,
+                    noise_volume: d.noise_volume,
+                    noise_speedhack: d.noise_speedhack,
+                    force_playing_platformer: self.force_playing_platformer,
+                    cut_sounds: d.cut_sounds,
+                    cut_by_releases: d.cut_by_releases,
+                    click_speedhack: d.click_speedhack,
+                    decouple_platformer: self.decouple_platformer,
+                    force_player2_sounds: self.force_player2_sounds,
+                    play_noise_when_disabled: self.play_noise_when_disabled,
+                    ignored_click_types: d.ignored_click_types.clone(),
+                    use_ingame_time: d.use_ingame_time,
+                },
+            );
+        }
+        self.clickpack_presets = map;
+    }
+
+    /// Presets that were saved by the official ZCB Live for clickpacks we have no presets for.
+    pub fn import_official_presets(&mut self) {
+        let official = std::mem::take(&mut self.clickpack_presets);
+        for (name, o) in official {
+            if self.presets.get(&name).map_or(false, |s| s.iter().any(|p| p.is_some())) {
+                continue;
+            }
+            let stamp = self.next_stamp();
+            let data = PresetData {
+                pitch_enabled: o.pitch_enabled,
+                pitch: o.pitch,
+                timings: o.timings,
+                volume_settings: o.volume_settings,
+                play_noise: o.play_noise,
+                noise_volume: o.noise_volume,
+                click_speedhack: o.click_speedhack,
+                noise_speedhack: o.noise_speedhack,
+                cut_sounds: o.cut_sounds,
+                cut_by_releases: o.cut_by_releases,
+                use_ingame_time: o.use_ingame_time,
+                ignored_click_types: o.ignored_click_types,
+            };
+            self.preset_slots(&name)[0] = Some(Preset { name: "Official".to_string(), stamp, data });
+        }
     }
 
     fn next_stamp(&self) -> u64 {
@@ -708,6 +798,7 @@ impl Config {
     pub fn fixup(mut self) -> Self {
         self.buffer_size = self.buffer_size.max(1);
         self.merge_player_presets();
+        self.import_official_presets();
         #[cfg(feature = "geode")]
         {
             self.show_console = false;
@@ -751,6 +842,7 @@ impl Default for Config {
             decouple_platformer: false,
             show_ui_in_level: false,
             presets: Default::default(),
+            clickpack_presets: Default::default(),
             auto_preset: true,
             auto_save_preset: true,
             reset_no_preset: true,
@@ -812,7 +904,10 @@ impl Config {
             log::error!("failed to create config.json!");
             return;
         };
-        let _ = serde_json::to_writer_pretty(f, self)
+        // official-format copy of the presets, so the official ZCB Live can read them too
+        let mut out = self.clone();
+        out.sync_official_presets();
+        let _ = serde_json::to_writer_pretty(f, &out)
             .map_err(|e| log::error!("failed to write config: {e}"))
             .map(|_| log::debug!("successfully saved config"));
     }
@@ -1016,6 +1111,17 @@ impl Default for Bot {
     }
 }
 
+/// Folder the Android file manager should open (taken by the C++ side, see `zcblive_android_take_open_folder`).
+#[allow(dead_code)]
+pub static OPEN_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub fn request_open_folder(path: &std::path::Path) {
+    if let Ok(mut g) = OPEN_FOLDER.lock() {
+        *g = Some(path.to_string_lossy().to_string());
+    }
+}
+
 fn help_text<R>(ui: &mut egui::Ui, help: &str, add_contents: impl FnOnce(&mut egui::Ui) -> R) {
     if help.is_empty() {
         add_contents(ui); // don't show help icon if there's no help text
@@ -1023,8 +1129,8 @@ fn help_text<R>(ui: &mut egui::Ui, help: &str, add_contents: impl FnOnce(&mut eg
     }
     ui.horizontal(|ui| {
         add_contents(ui);
-        let r = ui.label(egui::RichText::new("(?)").weak());
-        if r.hovered() || r.is_pointer_button_down_on() {
+        let r = ui.add(egui::Label::new(egui::RichText::new("(?)").weak()).sense(egui::Sense::click_and_drag()));
+        if r.is_pointer_button_down_on() || r.hovered() || r.dragged() {
             // the tooltip is shown ABOVE the (?) so a finger does not cover it
             let ctx = ui.ctx().clone();
             let max_w = (ctx.screen_rect().width() * 0.5).max(160.0);
@@ -2418,16 +2524,12 @@ impl Bot {
             ui.horizontal(|ui| {
                 if ui
                     .button("Open folder")
-                    .on_hover_text("Show the path of the .zcb folder")
+                    .on_hover_text("Open .zcb folder")
                     .clicked()
                 {
                     let dir = utils::data_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    let text = dir.to_string_lossy().to_string();
-                    ui.ctx().output_mut(|o| o.copied_text = text.clone());
-                    self.toasts
-                        .lock()
-                        .add(Toast::info(format!("Data folder (copied): {text}")));
+                    request_open_folder(&dir);
                 }
             });
             #[cfg(not(any(windows, mobile)))]
@@ -3560,7 +3662,7 @@ impl Bot {
 
     fn select_clickpack_combobox(&mut self, ui: &mut egui::Ui, modal: Arc<Mutex<Modal>>) {
         #[cfg(mobile)]
-        let max_chars = 11;
+        let max_chars = 9;
         #[cfg(not(mobile))]
         let max_chars = 14;
         let ellipsis = if self.clickpack.name.chars().count() <= max_chars {
@@ -3580,8 +3682,22 @@ impl Bot {
             let btn_w = (ui.available_width() * 0.3).max(60.0);
             let btn = ui.add_sized(
                 [btn_w, ui.spacing().interact_size.y],
-                egui::Button::new(format!("{ellipsis} ▾")),
+                egui::Button::new(format!("{ellipsis}   ")),
             );
+            {
+                // arrow drawn by hand (the font has no glyph for it)
+                let c = egui::pos2(btn.rect.right() - 11.0, btn.rect.center().y);
+                let col = ui.visuals().widgets.inactive.fg_stroke.color;
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![
+                        c + egui::vec2(-4.5, -2.5),
+                        c + egui::vec2(4.5, -2.5),
+                        c + egui::vec2(0.0, 3.5),
+                    ],
+                    col,
+                    egui::Stroke::NONE,
+                ));
+            }
             ui.label("Select clickpack");
             if btn.clicked() {
                 open = if open == 0 { ctx.frame_nr().max(1) } else { 0 };
@@ -3771,16 +3887,12 @@ impl Bot {
                 {
                     if ui
                         .button("Open folder")
-                        .on_hover_text("Show the path of .zcb/clickpacks")
+                        .on_hover_text("Open .zcb/clickpacks")
                         .clicked()
                     {
                         let dir = utils::data_path("clickpacks");
                         let _ = std::fs::create_dir_all(&dir);
-                        let text = dir.to_string_lossy().to_string();
-                        ui.ctx().output_mut(|o| o.copied_text = text.clone());
-                        toasts_folder
-                            .lock()
-                            .add(Toast::info(format!("Clickpacks folder (copied): {text}")));
+                        request_open_folder(&dir);
                     }
                 }
                 #[cfg(windows)]
