@@ -448,6 +448,9 @@ pub struct Config {
     /// saved clickpacks: the recently used ones come first
     #[serde(default)]
     pub sort_recent: bool,
+    /// only list clickpacks that have a noise file
+    #[serde(default)]
+    pub filter_noise: bool,
     /// clickpacks in the order they were used (newest first)
     #[serde(default)]
     pub recent_clickpacks: Vec<String>,
@@ -848,6 +851,7 @@ impl Default for Config {
             reset_no_preset: true,
             use_default_volume: false,
             sort_recent: false,
+            filter_noise: false,
             recent_clickpacks: vec![],
             default_volume: 1.0,
             per_player: true,
@@ -1120,6 +1124,35 @@ pub fn request_open_folder(path: &std::path::Path) {
     if let Ok(mut g) = OPEN_FOLDER.lock() {
         *g = Some(path.to_string_lossy().to_string());
     }
+}
+
+/// Does the clickpack folder contain a noise file (same names the loader looks for)? Cached.
+fn clickpack_has_noise(name: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(name).copied()) {
+        return v;
+    }
+    let found = utils::clickpack_dir(name)
+        .read_dir()
+        .map(|d| {
+            d.flatten().any(|e| {
+                let p = e.path();
+                let f = e.file_name().to_string_lossy().to_string();
+                p.is_file()
+                    && (f.starts_with("noise")
+                        || f.starts_with("whitenoise")
+                        || f.starts_with("pcnoise")
+                        || f.starts_with("background"))
+            })
+        })
+        .unwrap_or(false);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(name.to_string(), found);
+    }
+    found
 }
 
 fn help_text<R>(ui: &mut egui::Ui, help: &str, add_contents: impl FnOnce(&mut egui::Ui) -> R) {
@@ -3195,6 +3228,13 @@ impl Bot {
     fn ordered_clickpacks(&self) -> Vec<String> {
         let q = self.clickpack_search.trim().to_lowercase();
         let mut list = self.clickpacks.clone();
+        // filters: "Recent" = only the clickpacks used recently, "Noise" = only those with a noise file
+        if self.conf.sort_recent {
+            list.retain(|n| self.conf.recent_clickpacks.contains(n));
+        }
+        if self.conf.filter_noise {
+            list.retain(|n| clickpack_has_noise(n));
+        }
         // recently used first (same order the clickpacks were used in)
         let recent_rank = |n: &String| -> usize {
             self.conf
@@ -3462,8 +3502,8 @@ impl Bot {
                     for (i, slot) in slots.iter().enumerate() {
                         let Some(p) = slot else { continue };
                         if ui.selectable_label(selected == Some(i), display(i, p)).clicked() {
+                            // only selects it: the name field is not touched
                             self.preset_sel = Some(i);
-                            self.preset_name = display(i, p);
                         }
                     }
                 });
@@ -3483,7 +3523,8 @@ impl Bot {
                 }
                 #[cfg(not(mobile))]
                 let _ = r;
-                let has_name = !self.preset_name.trim().is_empty();
+                // empty name field: Save overwrites the selected preset
+                let has_name = !self.preset_name.trim().is_empty() || selected.is_some();
                 if ui
                     .add_enabled(has_name, egui::Button::new("Save"))
                     .on_hover_text("Save the current settings for this clickpack")
@@ -3506,7 +3547,13 @@ impl Bot {
                 }
             });
             if save {
-                let name = self.preset_name.trim().to_string();
+                let mut name = self.preset_name.trim().to_string();
+                if name.is_empty() {
+                    name = selected
+                        .and_then(|i| slots.get(i).and_then(|p| p.as_ref()).map(|p| display(i, p)))
+                        .unwrap_or_default();
+                }
+                self.preset_name.clear();
                 let i = self.conf.save_preset_named(&key, &name);
                 self.preset_sel = Some(i);
                 self.preset_applied = true;
@@ -3622,14 +3669,17 @@ impl Bot {
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.clickpack_search)
                 .hint_text("Search clickpacks")
-                .desired_width(ui.available_width() * 0.45),
+                .desired_width(ui.available_width() * 0.34),
         );
         if !self.clickpack_search.is_empty()
             && ui.small_button("🗙").on_hover_text("Clear search").clicked()
         {
             self.clickpack_search.clear();
         }
-        ui.checkbox(&mut self.conf.sort_recent, "Recent");
+        ui.checkbox(&mut self.conf.sort_recent, "Recent")
+            .on_hover_text("Only list the clickpacks used recently");
+        ui.checkbox(&mut self.conf.filter_noise, "Noise")
+            .on_hover_text("Only list the clickpacks that have a noise file");
         #[cfg(mobile)]
         if r.has_focus() {
             egui_gl_hook::set_focused_text(&self.clickpack_search);
@@ -3736,7 +3786,7 @@ impl Bot {
                                 .drag_to_scroll(true)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
+                                    if ordered.is_empty() {
                                         ui.label("No clickpacks match");
                                     }
                                     for dirname in &ordered {
@@ -3757,7 +3807,11 @@ impl Bot {
                         i.pointer.any_click()
                             && i.pointer
                                 .interact_pos()
-                                .map_or(false, |p| !area.response.rect.contains(p) && !btn.rect.contains(p))
+                                .map_or(false, |p| {
+                                    !area.response.rect.contains(p)
+                                        && !btn.rect.contains(p)
+                                        && !self.menu_rect.map_or(false, |r| r.contains(p))
+                                })
                     });
                 if let Some(dirname) = picked {
                     self.load_clickpack_from_menu(&dirname, modal);
@@ -3775,7 +3829,7 @@ impl Bot {
                 .selected_text(ellipsis)
                 .show_ui(ui, |ui| {
                     let ordered = self.ordered_clickpacks();
-                    if ordered.is_empty() && !self.clickpack_search.trim().is_empty() {
+                    if ordered.is_empty() {
                         ui.label("No clickpacks match");
                     }
                     for dirname in &ordered {
