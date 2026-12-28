@@ -354,7 +354,7 @@ class $modify(ZCBDirector, CCDirector) {
         // "Open folder" in the menu: show the folder in the phone's file manager
         char folder[1024];
         while (zcblive_android_take_open_folder(folder, sizeof(folder))) {
-            geode::utils::file::openFolder(std::filesystem::path(folder));
+            geode::utils::file::openFolder(std::string(folder));
         }
 
         // open/close the soft keyboard when a text field of the UI gets/loses focus
