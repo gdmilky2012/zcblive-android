@@ -3704,24 +3704,23 @@ impl Bot {
             }
             if open != 0 {
                 let ordered = self.ordered_clickpacks();
-                let w = (screen.width() * 0.4).max(180.0);
-                // lower part of the screen, never on top of the button that opened it
-                // (so the same button can close it)
-                let mut top = screen.height() * 0.55;
-                if btn.rect.bottom() + 6.0 > top {
-                    top = btn.rect.bottom() + 6.0;
+                // same width as the ZCB window and never past its edges; it starts under the
+                // "Presets" row (so it may cover "N sounds") and stops at the bottom of the window
+                let (win_l, win_r, win_t, win_b) = match self.menu_rect {
+                    Some(r) => (r.left(), r.right(), r.top(), r.bottom()),
+                    None => (screen.left(), screen.right(), screen.top(), screen.bottom()),
+                };
+                let left = win_l + 6.0;
+                let w = (win_r - win_l - 12.0).max(160.0);
+                let bottom = (win_b - 6.0).min(screen.bottom() - 6.0);
+                let mut top = btn.rect.bottom() + btn.rect.height() + 10.0;
+                let mut h = bottom - top;
+                if h < 90.0 {
+                    // button is low in the window: open above it instead
+                    h = (btn.rect.top() - win_t - 50.0).clamp(90.0, 260.0);
+                    top = (btn.rect.top() - 6.0 - h).max(screen.top() + 4.0);
                 }
-                let mut h = (screen.bottom() - top - 14.0).min(screen.height() * 0.42);
-                if h < 100.0 {
-                    // no room below the button: open above it instead
-                    h = (btn.rect.top() - 14.0).clamp(60.0, screen.height() * 0.42);
-                    top = (btn.rect.top() - 6.0 - h - 14.0).max(screen.top() + 4.0);
-                }
-                let left = btn
-                    .rect
-                    .left()
-                    .min(screen.right() - w - 4.0)
-                    .max(screen.left() + 4.0);
+                let h = h.min(screen.height() * 0.6);
                 let mut picked: Option<String> = None;
                 let area = egui::Area::new(egui::Id::new("clickpack_popup"))
                     .order(egui::Order::Foreground)
@@ -3730,10 +3729,10 @@ impl Bot {
                     .constrain(true)
                     .show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.set_width(w);
+                            ui.set_width(w - 16.0);
                             egui::ScrollArea::vertical()
                                 .id_source("clickpack_popup_scroll")
-                                .max_height(h)
+                                .max_height(h - 16.0)
                                 .drag_to_scroll(true)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
