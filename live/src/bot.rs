@@ -3705,12 +3705,28 @@ impl Bot {
             if open != 0 {
                 let ordered = self.ordered_clickpacks();
                 let w = (screen.width() * 0.4).max(180.0);
-                let h = (screen.height() * 0.6).max(120.0);
+                // lower part of the screen, never on top of the button that opened it
+                // (so the same button can close it)
+                let mut top = screen.height() * 0.55;
+                if btn.rect.bottom() + 6.0 > top {
+                    top = btn.rect.bottom() + 6.0;
+                }
+                let mut h = (screen.bottom() - top - 14.0).min(screen.height() * 0.42);
+                if h < 100.0 {
+                    // no room below the button: open above it instead
+                    h = (btn.rect.top() - 14.0).clamp(60.0, screen.height() * 0.42);
+                    top = (btn.rect.top() - 6.0 - h - 14.0).max(screen.top() + 4.0);
+                }
+                let left = btn
+                    .rect
+                    .left()
+                    .min(screen.right() - w - 4.0)
+                    .max(screen.left() + 4.0);
                 let mut picked: Option<String> = None;
                 let area = egui::Area::new(egui::Id::new("clickpack_popup"))
                     .order(egui::Order::Foreground)
-                    .pivot(egui::Align2::CENTER_CENTER)
-                    .fixed_pos(screen.center())
+                    .pivot(egui::Align2::LEFT_TOP)
+                    .fixed_pos(egui::pos2(left, top))
                     .constrain(true)
                     .show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
