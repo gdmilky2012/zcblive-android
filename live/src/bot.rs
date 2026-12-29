@@ -432,10 +432,9 @@ pub struct Config {
     /// per-clickpack presets: clickpack name -> `PRESET_SLOTS` slots
     #[serde(default)]
     pub presets: std::collections::HashMap<String, Vec<Option<Preset>>>,
-    /// values of `settings.json` that were applied to P1 / P2: they stay active when another
-    /// clickpack is chosen (they are applied again on top of the clickpack's preset)
+    /// content of the `settings.json` that was applied last (it is applied again only when it changes)
     #[serde(default)]
-    pub settings_overlay: Vec<Option<serde_json::Value>>,
+    pub settings_applied: String,
     /// the same presets in the official ZCB Live format (rebuilt every time the config is saved)
     #[serde(default)]
     pub clickpack_presets: std::collections::BTreeMap<String, ClickpackPreset>,
@@ -628,17 +627,6 @@ impl Config {
         self.noise_volume = data.noise_volume;
         self.noise_speedhack = data.noise_speedhack;
         Ok(())
-    }
-
-    /// Applies the active `settings.json` values again (after a clickpack / preset was loaded).
-    pub fn apply_overlays(&mut self) -> bool {
-        let mut any = false;
-        for slot in 0..2 {
-            if let Some(Some(v)) = self.settings_overlay.get(slot).cloned() {
-                any |= self.apply_overlay(slot, &v).is_ok();
-            }
-        }
-        any
     }
 
     /// Rebuilds `clickpack_presets` (official format) from our presets: the latest preset of
@@ -904,7 +892,7 @@ impl Default for Config {
             show_ui_in_level: false,
             presets: Default::default(),
             clickpack_presets: Default::default(),
-            settings_overlay: vec![None, None],
+            settings_applied: String::new(),
             auto_preset: true,
             auto_save_preset: true,
             reset_no_preset: true,
@@ -1108,8 +1096,8 @@ pub struct Bot {
     pub dead_timer_limit: f32,
     /// `two_player` of the last click (used for the release sounds played on death)
     pub last_two_player: bool,
-    /// result of the last "Apply settings.json"
-    pub settings_status: String,
+    /// last time `settings.json` was looked at
+    pub last_settings_check: Instant,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1175,7 +1163,7 @@ impl Default for Bot {
             testing: false,
             dead_timer_limit: 0.0,
             last_two_player: false,
-            settings_status: String::new(),
+            last_settings_check: Instant::now(),
             devices: Arc::new(Mutex::new(vec![])),
         }
     }
@@ -2164,10 +2152,12 @@ impl Bot {
                     self.conf.apply_preset_to_slot(slot, &defaults);
                 }
             }
-            // settings.json values stay active for every clickpack
-            if self.conf.apply_overlays() {
-                self.preset_applied = true;
-            }
+        }
+
+        // settings.json (looked at every 2 seconds)
+        if self.last_settings_check.elapsed() > Duration::from_secs(2) {
+            self.last_settings_check = Instant::now();
+            self.check_settings_file();
         }
 
         // autosave config
@@ -3562,11 +3552,10 @@ impl Bot {
     }
 
     /// Presets of the loaded clickpack: named presets (like the official menu) with Save / Load / Delete.
-    /// Applies `.zcb/settings.json` to a player (0 = P1, 1 = P2): only the values written in the
-    /// file change (it may hold any part of a preset). The values stay active when another
-    /// clickpack is chosen; the presets themselves are not changed.
-    fn apply_settings_file(&mut self, slot: usize) -> Result<(), String> {
-        // looked up in .zcb, then in the visible folder next to it (and its clickpacks folder)
+    /// `settings.json` (in `.zcb`, or in the visible folder next to it) replaces the current settings
+    /// of both players, like copying in a config: only the values written in the file change, and
+    /// the presets are not touched. It is applied once, and again only if the file changes.
+    fn check_settings_file(&mut self) {
         let mut candidates = vec![utils::data_path("settings.json")];
         if let Some(extra) = utils::extra_clickpacks_dir() {
             if let Some(base) = extra.parent() {
@@ -3574,28 +3563,43 @@ impl Bot {
             }
             candidates.push(extra.join("settings.json"));
         }
-        let path = candidates
-            .iter()
-            .find(|p| p.is_file())
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "settings.json not found. Put it in: {}",
-                    candidates[0].to_string_lossy().replace('\\', "/")
-                )
-            })?;
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let file: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("settings.json: {e}"))?;
-        self.conf.apply_overlay(slot, &file)?;
-        while self.conf.settings_overlay.len() < 2 {
-            self.conf.settings_overlay.push(None);
+        let Some(path) = candidates.iter().find(|p| p.is_file()) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let file: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                let key = format!("err:{text}");
+                if self.conf.settings_applied != key {
+                    self.conf.settings_applied = key;
+                    self.toasts
+                        .lock()
+                        .add(Toast::error(format!("settings.json: {e}")));
+                }
+                return;
+            }
+        };
+        let key = file.to_string();
+        if self.conf.settings_applied == key {
+            return;
         }
-        self.conf.settings_overlay[slot] = Some(file);
-        // it is not turned into a preset when switching clickpack
-        self.preset_applied = true;
-        Ok(())
+        self.conf.settings_applied = key;
+        let mut result = Ok(());
+        for slot in 0..2usize {
+            if let Err(e) = self.conf.apply_overlay(slot, &file) {
+                result = Err(e);
+            }
+        }
+        let toast = match result {
+            Ok(()) => Toast::success("Applied settings.json"),
+            Err(e) => Toast::error(e),
+        };
+        self.toasts.lock().add(toast);
+        // may be kept as the preset of the clickpack (only if it has none), like any change
+        self.preset_applied = false;
     }
 
     fn show_presets(&mut self, ui: &mut egui::Ui) {
@@ -3724,65 +3728,6 @@ impl Bot {
                 }
             }
             ui.separator();
-        }
-        while self.conf.settings_overlay.len() < 2 {
-            self.conf.settings_overlay.push(None);
-        }
-        // an active settings.json that was edited is applied again (looked at every 2 seconds)
-        {
-            let now = ui.input(|i| i.time);
-            let id = egui::Id::new("settings_json_check");
-            let last: f64 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-            if now - last > 2.0 {
-                ui.ctx().data_mut(|d| d.insert_temp(id, now));
-                if let Some(text) = ["settings.json"]
-                    .iter()
-                    .map(|f| utils::data_path(f))
-                    .find(|p| p.is_file())
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                {
-                    if let Ok(file) = serde_json::from_str::<serde_json::Value>(&text) {
-                        for slot in 0..2usize {
-                            if self.conf.settings_overlay[slot].as_ref().map_or(false, |v| *v != file)
-                                && self.apply_settings_file(slot).is_ok()
-                            {
-                                self.settings_status = format!("settings.json applied again to P{}", slot + 1);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            for slot in 0..2usize {
-                let player = slot + 1;
-                if self.conf.settings_overlay[slot].is_none() {
-                    if ui
-                        .button(format!("Apply settings.json to P{player}"))
-                        .on_hover_text(
-                            "Changes the settings of this player to the values in settings.json.\n\
-                            They stay active for every clickpack. Presets are not changed.",
-                        )
-                        .clicked()
-                    {
-                        // the result is also written under the buttons (notifications may be hidden)
-                        self.settings_status = match self.apply_settings_file(slot) {
-                            Ok(()) => format!("settings.json applied to P{player}"),
-                            Err(e) => e,
-                        };
-                        let toast = Toast::info(self.settings_status.clone());
-                        self.toasts.lock().add(toast);
-                    }
-                } else {
-                    ui.label(format!("P{player}: settings.json active"))
-                        .on_hover_text(
-                            "Applied to every clickpack. If you change settings.json it is applied again.",
-                        );
-                }
-            }
-        });
-        if !self.settings_status.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(self.settings_status.as_str()).weak()).wrap(true));
         }
         ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets")
             .on_hover_text(
