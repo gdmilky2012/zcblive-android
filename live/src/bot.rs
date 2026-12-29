@@ -398,6 +398,9 @@ pub struct Config {
     pub show_ui_in_level: bool,
     #[serde(default = "true_value")]
     pub autosave_config: bool,
+    /// when you die while holding a button, play its release sound (after the delay below)
+    #[serde(default = "true_value")]
+    pub release_buttons_on_death: bool,
     #[serde(default = "death_release_delay_default")]
     pub death_release_delay: f64,
     #[serde(default = "death_release_delay_offset_default")]
@@ -860,6 +863,7 @@ impl Default for Config {
             load_plat: false,
             slots: Vec::new(),
             autosave_config: true,
+            release_buttons_on_death: true,
             death_release_delay: death_release_delay_default(),
             death_release_delay_offset: death_release_delay_offset_default(),
             death_release_delay_neg: false,
@@ -1046,6 +1050,8 @@ pub struct Bot {
     /// the test pad plays clicks: no flip / P2 filtering for those
     pub testing: bool,
     pub dead_timer_limit: f32,
+    /// `two_player` of the last click (used for the release sounds played on death)
+    pub last_two_player: bool,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1110,6 +1116,7 @@ impl Default for Bot {
             reset_held: [[false; 2]; 3],
             testing: false,
             dead_timer_limit: 0.0,
+            last_two_player: false,
             devices: Arc::new(Mutex::new(vec![])),
         }
     }
@@ -1701,35 +1708,44 @@ impl Bot {
     }
 
     pub unsafe fn on_death(&mut self) {
-        // nop for now
-        /*
+        if !self.conf.release_buttons_on_death || !self.dead_timer.is_nan() {
+            return;
+        }
         let mut release_delay = self.conf.death_release_delay;
         let offset = self.conf.death_release_delay_offset;
-
-        // release all buttons that are still pressed (or do that in the future)
-        if release_delay == 0.0 && offset == 0.0 {
-            self.release_buttons();
-        } else {
-            if offset != 0.0 {
-                if self.conf.death_release_delay_neg {
-                    release_delay += utils::f64_range(-offset..=offset);
-                } else {
-                    release_delay += utils::f64_range(0.0..=offset);
-                }
+        // release all buttons that are still pressed (right away, or after a short delay)
+        if offset != 0.0 {
+            if self.conf.death_release_delay_neg {
+                release_delay += utils::f64_range(-offset..=offset);
+            } else {
+                release_delay += utils::f64_range(0.0..=offset);
             }
-            if release_delay <= 0.0 {
-                self.release_buttons();
-                return;
-            }
-            self.dead_timer_limit = release_delay as f32;
-            self.dead_timer = 0.0;
         }
-        */
+        if release_delay <= 0.0 {
+            self.release_buttons();
+            return;
+        }
+        self.dead_timer_limit = release_delay as f32;
+        self.dead_timer = 0.0;
     }
 
-    pub unsafe fn on_update(&mut self, _dt: f32) {
-        // nop for now
-        /*
+    /// Releases (with sound) every button that is still held.
+    unsafe fn release_buttons(&mut self) {
+        for button in [Button::Jump, Button::Left, Button::Right] {
+            for p2 in [false, true] {
+                let held = self
+                    .prev_times
+                    .get_prev_time(button, p2, self.conf.decouple_platformer)
+                    .typ
+                    .is_click();
+                if held {
+                    self.on_action(button, p2, false, self.last_two_player);
+                }
+            }
+        }
+    }
+
+    pub unsafe fn on_update(&mut self, dt: f32) {
         if !self.dead_timer.is_nan() {
             self.dead_timer += dt;
             if self.dead_timer >= self.dead_timer_limit {
@@ -1737,7 +1753,6 @@ impl Bot {
                 self.release_buttons();
             }
         }
-        */
     }
 
     #[allow(unused_mut)]
@@ -1749,6 +1764,7 @@ impl Bot {
         let respawning = self.playlayer_time >= 0.0 && self.level_start.elapsed().as_millis() <= 150;
         // player 2 sounds exist in 2-player levels, or everywhere when "Force playing player 2 sounds"
         // is on. Otherwise every click is a player 1 click (and there is nothing to flip).
+        self.last_two_player = two_player;
         let can_p2 = two_player || self.conf.force_player2_sounds || self.testing;
         if !can_p2 {
             player2 = false;
@@ -2492,6 +2508,11 @@ impl Bot {
                 ui,
                 "Hide every notification of ZCB Live (saved, loaded, enabled...)",
                 |ui| ui.checkbox(&mut self.conf.hide_notifications, "Hide notifications"),
+            );
+            help_text(
+                ui,
+                "When you die while holding a button, its release sound is played (like the official ZCB Live)",
+                |ui| ui.checkbox(&mut self.conf.release_buttons_on_death, "Release buttons on death"),
             );
             egui::ComboBox::from_label("Toast Visibility")
                 .selected_text(self.conf.toast_visibility.text())
@@ -3478,6 +3499,39 @@ impl Bot {
     }
 
     /// Presets of the loaded clickpack: named presets (like the official menu) with Save / Load / Delete.
+    /// Applies `.zcb/settings.json` to player 1: only the values written in the file change (it may
+    /// hold any part of a preset), nothing is saved to the presets.
+    fn apply_settings_file(&mut self) -> Result<(), String> {
+        fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+            match (a, b) {
+                (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                    for (k, v) in b {
+                        match a.get_mut(&k) {
+                            Some(av) => merge(av, v),
+                            None => {
+                                a.insert(k, v);
+                            }
+                        }
+                    }
+                }
+                (a, b) => *a = b,
+            }
+        }
+        let path = utils::data_path("settings.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let file: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("settings.json: {e}"))?;
+        let mut cur = serde_json::to_value(self.conf.preset_data()).map_err(|e| e.to_string())?;
+        merge(&mut cur, file);
+        let mut data: PresetData = serde_json::from_value(cur).map_err(|e| format!("settings.json: {e}"))?;
+        data.timings.sanitize();
+        self.conf.apply_preset_to_slot(0, &data);
+        // counts as a preset-like change: it is not turned into a preset when switching clickpack
+        self.preset_applied = true;
+        Ok(())
+    }
+
     fn show_presets(&mut self, ui: &mut egui::Ui) {
         let edit_slot = self.conf.editing_slot as usize;
         // the clickpack of the player whose settings are shown (P1 / P2 / platformer)
@@ -3604,6 +3658,20 @@ impl Bot {
                 }
             }
             ui.separator();
+        }
+        if ui
+            .button("Apply settings.json to Player 1")
+            .on_hover_text(
+                "Changes the settings of player 1 to the values in .zcb/settings.json.\n\
+                Presets are not changed, so you can use it with any clickpack.",
+            )
+            .clicked()
+        {
+            let toast = match self.apply_settings_file() {
+                Ok(()) => Toast::success("Applied settings.json to Player 1"),
+                Err(e) => Toast::error(e),
+            };
+            self.toasts.lock().add(toast);
         }
         ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets")
             .on_hover_text(
