@@ -1126,6 +1126,27 @@ pub fn request_open_folder(path: &std::path::Path) {
     }
 }
 
+/// When the clickpack folder was added (creation time, or last change when the system has no
+/// creation time), in seconds since 1970. Cached.
+fn clickpack_added_secs(name: &str) -> u64 {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(name).copied()) {
+        return v;
+    }
+    let secs = std::fs::metadata(utils::clickpack_dir(name))
+        .ok()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    if let Ok(mut c) = cache.lock() {
+        c.insert(name.to_string(), secs);
+    }
+    secs
+}
+
 /// Does the clickpack folder contain a noise file (same names the loader looks for)? Cached.
 fn clickpack_has_noise(name: &str) -> bool {
     use std::collections::HashMap;
@@ -3229,20 +3250,12 @@ impl Bot {
         let q = self.clickpack_search.trim().to_lowercase();
         let mut list = self.clickpacks.clone();
         // filters: "Recent" = only the clickpacks used recently, "Noise" = only those with a noise file
-        if self.conf.sort_recent {
-            list.retain(|n| self.conf.recent_clickpacks.contains(n));
-        }
         if self.conf.filter_noise {
             list.retain(|n| clickpack_has_noise(n));
         }
         // recently used first (same order the clickpacks were used in)
-        let recent_rank = |n: &String| -> usize {
-            self.conf
-                .recent_clickpacks
-                .iter()
-                .position(|r| r == n)
-                .unwrap_or(usize::MAX)
-        };
+        // "Recent": the newest clickpacks (most recently added to the clickpacks folder) first
+        let recent_rank = |n: &String| -> u64 { u64::MAX - clickpack_added_secs(n) };
         if q.is_empty() {
             if self.conf.sort_recent {
                 list.sort_by_key(|n| recent_rank(n));
@@ -3677,7 +3690,7 @@ impl Bot {
             self.clickpack_search.clear();
         }
         ui.checkbox(&mut self.conf.sort_recent, "Recent")
-            .on_hover_text("Only list the clickpacks used recently");
+            .on_hover_text("Newest clickpacks (added to the folder most recently) first");
         ui.checkbox(&mut self.conf.filter_noise, "Noise")
             .on_hover_text("Only list the clickpacks that have a noise file");
         #[cfg(mobile)]
@@ -3754,8 +3767,8 @@ impl Bot {
             }
             if open != 0 {
                 let ordered = self.ordered_clickpacks();
-                // same width as the ZCB window and never past its edges; it starts under the
-                // "Presets" row (so it may cover "N sounds") and stops at the bottom of the window
+                // same width as the ZCB window and never past its edges; it starts right under
+                // the button (so it may cover "Presets" and "N sounds") and stops at the bottom of the window
                 let (win_l, win_r, win_t, win_b) = match self.menu_rect {
                     Some(r) => (r.left(), r.right(), r.top(), r.bottom()),
                     None => (screen.left(), screen.right(), screen.top(), screen.bottom()),
@@ -3763,7 +3776,7 @@ impl Bot {
                 let left = win_l + 6.0;
                 let w = (win_r - win_l - 12.0).max(160.0);
                 let bottom = (win_b - 6.0).min(screen.bottom() - 6.0);
-                let mut top = btn.rect.bottom() + btn.rect.height() + 10.0;
+                let mut top = btn.rect.bottom() + 6.0;
                 let mut h = bottom - top;
                 if h < 90.0 {
                     // button is low in the window: open above it instead
