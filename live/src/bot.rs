@@ -3728,6 +3728,31 @@ impl Bot {
         while self.conf.settings_overlay.len() < 2 {
             self.conf.settings_overlay.push(None);
         }
+        // an active settings.json that was edited is applied again (looked at every 2 seconds)
+        {
+            let now = ui.input(|i| i.time);
+            let id = egui::Id::new("settings_json_check");
+            let last: f64 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+            if now - last > 2.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(id, now));
+                if let Some(text) = ["settings.json"]
+                    .iter()
+                    .map(|f| utils::data_path(f))
+                    .find(|p| p.is_file())
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                {
+                    if let Ok(file) = serde_json::from_str::<serde_json::Value>(&text) {
+                        for slot in 0..2usize {
+                            if self.conf.settings_overlay[slot].as_ref().map_or(false, |v| *v != file)
+                                && self.apply_settings_file(slot).is_ok()
+                            {
+                                self.settings_status = format!("settings.json applied again to P{}", slot + 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             for slot in 0..2usize {
                 let player = slot + 1;
@@ -3749,15 +3774,10 @@ impl Bot {
                         self.toasts.lock().add(toast);
                     }
                 } else {
-                    ui.label(format!("P{player}: settings.json active"));
-                    if ui
-                        .small_button("Stop")
-                        .on_hover_text("Stop applying settings.json to this player (the values stay until another clickpack / preset is loaded)")
-                        .clicked()
-                    {
-                        self.conf.settings_overlay[slot] = None;
-                        self.settings_status.clear();
-                    }
+                    ui.label(format!("P{player}: settings.json active"))
+                        .on_hover_text(
+                            "Applied to every clickpack. If you change settings.json it is applied again.",
+                        );
                 }
             }
         });
