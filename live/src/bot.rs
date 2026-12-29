@@ -1052,6 +1052,8 @@ pub struct Bot {
     pub dead_timer_limit: f32,
     /// `two_player` of the last click (used for the release sounds played on death)
     pub last_two_player: bool,
+    /// result of the last "Apply settings.json"
+    pub settings_status: String,
     pub devices: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1117,6 +1119,7 @@ impl Default for Bot {
             testing: false,
             dead_timer_limit: 0.0,
             last_two_player: false,
+            settings_status: String::new(),
             devices: Arc::new(Mutex::new(vec![])),
         }
     }
@@ -3517,7 +3520,24 @@ impl Bot {
                 (a, b) => *a = b,
             }
         }
-        let path = utils::data_path("settings.json");
+        // looked up in .zcb, then in the visible folder next to it (and its clickpacks folder)
+        let mut candidates = vec![utils::data_path("settings.json")];
+        if let Some(extra) = utils::extra_clickpacks_dir() {
+            if let Some(base) = extra.parent() {
+                candidates.push(base.join("settings.json"));
+            }
+            candidates.push(extra.join("settings.json"));
+        }
+        let path = candidates
+            .iter()
+            .find(|p| p.is_file())
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "settings.json not found. Put it in: {}",
+                    candidates[0].to_string_lossy().replace('\\', "/")
+                )
+            })?;
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let file: serde_json::Value =
@@ -3667,11 +3687,16 @@ impl Bot {
             )
             .clicked()
         {
-            let toast = match self.apply_settings_file() {
-                Ok(()) => Toast::success("Applied settings.json to Player 1"),
-                Err(e) => Toast::error(e),
+            // the result is also written under the button (notifications may be hidden)
+            self.settings_status = match self.apply_settings_file() {
+                Ok(()) => "Applied settings.json to Player 1".to_string(),
+                Err(e) => e,
             };
+            let toast = Toast::info(self.settings_status.clone());
             self.toasts.lock().add(toast);
+        }
+        if !self.settings_status.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(self.settings_status.as_str()).weak()).wrap(true));
         }
         ui.checkbox(&mut self.conf.auto_preset, "Per-clickpack presets")
             .on_hover_text(
